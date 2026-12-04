@@ -1,9 +1,11 @@
-import { decodeSheet, isRange, parseTime, rates, sorted, timecode, types, validateCue } from './cues.js';
+import { decodeDemo, decodeSheet, encodeDemo, isRange, parseTime, rangeAt, rates, replacementError, sorted, timecode, types, validateCue } from './cues.js';
 import { icon, mountIcons } from './icons.js';
+import { availableDemoName, decodeLibrary, hasDemoName, maxDemoName } from './library.js';
 import { Playback, loadVideo, releaseVideo } from './player.js';
 
 const $ = selector => document.querySelector(selector);
-const storageKey = 'stagecue.sheet.v1';
+const storageKey = 'stagecue.library.v1';
+const legacyKey = 'stagecue.sheet.v1';
 const emptySheet = () => ({ version: 1, source: null, cues: [] });
 const preview = $('#preview');
 const scrub = $('#scrub');
@@ -13,7 +15,24 @@ const markers = $('#markers');
 const videoInput = $('#video-file');
 const cueInput = $('#cue-file');
 const controls = ['#play', '#scrub', '#volume', '#mute', '#speed'].map($);
+const demoList = $('#demo-list');
+const demoDialog = $('#demo-dialog');
+const demoName = $('#demo-name');
+const nameError = $('#demo-name-error');
+const mediaByDemo = new Map();
+let library;
+let storageReady = true;
+let renaming = false;
 let sheet = emptySheet();
+let clips = [];
+let activeId = null;
+let replacement;
+let reconnectId;
+const currentClip = () => clips.find(clip => clip.id === activeId);
+const usedAsReplacement = id => clips.some(clip => clip.sheet.cues.some(cue => cue.type === 'replace' && cue.targetId === id));
+const followingClip = () => activeId && !usedAsReplacement(activeId) ?
+  clips.slice(clips.findIndex(clip => clip.id === activeId) + 1).find(clip => !usedAsReplacement(clip.id)) : undefined;
+const newId = () => crypto.randomUUID?.() || Math.random().toString(36).slice(2);
 let file;
 let url;
 let playback;
@@ -28,28 +47,78 @@ let nextJump;
 let lastError = '';
 
 mountIcons();
+for (const rate of rates) $('#speed').add(new Option(rate + '×', rate));
 
 function notice(message) {
   $('#notice-copy').textContent = message;
   $('#notice').hidden = !message;
 }
 
-try {
-  const saved = localStorage.getItem(storageKey);
-  if (saved) sheet = decodeSheet(JSON.parse(saved));
-} catch {
-  notice('The saved cue sheet could not be read. Import a copy to recover your cues.');
-  $('#save-state').textContent = 'Local save unavailable';
+function demoTitle(filename) {
+  return filename?.replace(/(?:\.stagecue\.json|\.[^.]+)$/i, '') || 'Untitled demo';
+}
+
+function newDemo(name, data = emptySheet()) {
+  return { id: newId(), name, data };
+}
+
+function activeDemo() {
+  return library.demos.find(demo => demo.id === library.activeDemoId);
+}
+
+function loadLibrary() {
+  const empty = newDemo('Untitled demo');
+  library = { version: 1, activeDemoId: empty.id, demos: [empty] };
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved) {
+      library = decodeLibrary(JSON.parse(saved));
+      setDemo(decodeDemo(activeDemo().data));
+      return;
+    }
+    const legacy = localStorage.getItem(legacyKey);
+    if (!legacy) return;
+    const data = JSON.parse(legacy);
+    const decoded = decodeDemo(data);
+    const source = decoded.legacy?.source ?? decoded.clips[0]?.sheet.source;
+    empty.name = availableDemoName([], demoTitle(source?.name));
+    setDemo(decoded);
+    persist();
+  } catch {
+    storageReady = false;
+    notice('Stagecue could not read saved demos. Export any new work to keep a copy.');
+    $('#save-state').textContent = 'Local save unavailable';
+  }
 }
 
 function persist() {
+  const demo = activeDemo();
+  demo.data = encodeDemo(clips, replacement?.sourceId ?? activeId, sheet);
+  mediaByDemo.set(demo.id, clips.filter(clip => clip.file));
+  if (!storageReady) return;
   try {
-    localStorage.setItem(storageKey, JSON.stringify(sheet));
+    localStorage.setItem(storageKey, JSON.stringify(library));
     $('#save-state').textContent = 'Saved on this device';
   } catch {
     $('#save-state').textContent = 'Local save unavailable';
-    notice('Your browser could not save this cue sheet. Export a copy to keep it.');
+    notice('Your browser could not save your demos. Export a copy to keep it.');
   }
+}
+
+function setDemo(decoded) {
+  clips = decoded.clips;
+  activeId = decoded.activeId;
+  if (decoded.legacy?.source) {
+    clips = [{ id: newId(), sheet: decoded.legacy }];
+    activeId = clips[0].id;
+  }
+  sheet = currentClip()?.sheet ?? decoded.legacy ?? emptySheet();
+  file = currentClip()?.file;
+}
+
+function refreshDemoList() {
+  demoList.replaceChildren(...library.demos.map(demo => new Option(demo.name, demo.id)));
+  demoList.value = library.activeDemoId;
 }
 
 function renderStage() {
@@ -64,18 +133,20 @@ function renderStage() {
     busy ? 'Opening video…' : sheet.source ? 'Reconnect your walkthrough' : 'Open a walkthrough video';
   $('#stage-hint').textContent = remote ? 'Share that window and control the walkthrough here.' :
     sheet.source ? 'Choose ' + sheet.source.name + ' to use your saved cues.' :
-    'Choose a local video to start building your cue sheet.';
+    'Choose one or more local videos to build your demo.';
   $('#file-name').textContent = file?.name || sheet.source?.name || 'No video loaded';
-  $('#open-label').textContent = file ? 'Change video' : 'Open video';
   $('#open-video').disabled = busy || remote;
-  $('#present').disabled = !file || busy;
+  $('#present').disabled = !remote && (!file || busy);
   $('#present-label').textContent = remote ? 'Close audience window' : 'Open audience window';
-  $('#add').disabled = !file || busy || !!editorId;
+  $('#add').disabled = !file || busy || (remote && !audience.ready) || !!editorId;
   $('#import').disabled = busy || remote;
-  $('#export').disabled = !sheet.source && !sheet.cues.length;
+  $('#export').disabled = !clips.length && !sheet.cues.length;
+  demoList.disabled = busy || remote;
+  for (const id of ['#new-demo', '#rename-demo', '#delete-demo']) $(id).disabled = busy || remote;
   $('#stage').classList.toggle('has-video', !!playback && !remote);
   const canSeek = !busy && !!(playback || audience?.ready);
   document.querySelectorAll('.cue-seek, .timeline-marker, .capture').forEach(button => { button.disabled = !canSeek; });
+  renderPlaylist();
   renderPlayback();
 }
 
@@ -110,14 +181,19 @@ function renderPlayback() {
     mute.dataset.state = muteIcon;
   }
   const upcoming = state.next ? 'Next · ' + types[state.next.type] + ' at ' + timecode(state.next.start, true) + ' — ' + state.next.label : '';
+  const next = followingClip();
   const caption = state.action?.type === 'pause' ? 'Paused at ' + state.action.label :
     state.action?.type === 'speed' ? state.rate + '× · ' + state.action.label :
     state.action?.type === 'skip' ? 'Skipped ' + state.action.label :
-    upcoming || (ready ? 'No upcoming automatic cues' : sheet.source && !file ? 'Reconnect the video to use your cues' : 'Load a video to rehearse');
+    state.action?.type === 'replace' ? 'Replace section · ' + state.action.label :
+    replacement ? 'Playing replacement · ' + replacement.label :
+    upcoming || (ready ? (next ? 'Next clip · ' + next.sheet.source.name : 'No upcoming automatic cues') :
+      sheet.source && !file ? 'Reconnect the video to use your cues' : 'Load a video to rehearse');
   $('#playback-caption').textContent = caption;
-  $('#next-cue').hidden = !state.action || !upcoming;
-  $('#next-cue').textContent = upcoming;
-  $('#state-dot').dataset.status = state.action?.type || (ready ? 'ready' : '');
+  const secondary = replacement ? 'Returns at ' + timecode(replacement.end, true) : state.action && upcoming;
+  $('#next-cue').hidden = !secondary;
+  $('#next-cue').textContent = secondary || '';
+  $('#state-dot').dataset.status = state.action?.type || (replacement ? 'replace' : ready ? 'ready' : '');
 }
 
 function acceptState(update) {
@@ -136,14 +212,31 @@ function clearPreview() {
   url = undefined;
 }
 
-async function restorePreview(time) {
+async function restorePreview(time, autoplay = false, returning = false) {
   busy = true;
   renderStage();
+  const clip = currentClip();
   try {
     url = await loadVideo(preview, file);
-    playback = new Playback(preview, acceptState, { cues: sheet.cues, base: state.base, volume: state.volume });
-    playback.seek(time);
+    const controller = new Playback(preview, acceptState, {
+      cues: sheet.cues, base: state.base, volume: state.volume,
+      onEnd: () => queueMicrotask(() => {
+        if (playback === controller) advanceClip();
+      }),
+      onReplacement: cue => queueMicrotask(() => {
+        if (playback === controller) playReplacement(cue);
+      })
+    });
+    playback = controller;
+    if (returning) {
+      playback.resumeAt(time);
+    } else {
+      if (time > 0) playback.seek(time);
+      else playback.emit();
+      if (autoplay) void playback.play();
+    }
   } catch (error) {
+    if (clip) clip.file = undefined;
     file = undefined;
     notice(error.message);
   } finally {
@@ -152,54 +245,178 @@ async function restorePreview(time) {
   }
 }
 
-function matches(source, candidate, duration) {
-  return !!source && source.size === candidate.size && Math.abs(source.duration - duration) < 0.05;
+function sameSource(a, b) {
+  return !!a && !!b && a.name === b.name && a.size === b.size && Math.abs(a.duration - b.duration) < 0.05;
 }
 
-async function openVideo(selected) {
-  if (!selected || busy || audience) return;
-  busy = true;
-  const previousTime = playback?.time ?? 0;
+function selectClip(clip, { autoplay = false, time = 0, returning = false, inserting = false } = {}) {
+  if (audience && !clip?.file) {
+    notice('Close the audience window to reconnect missing clips.');
+    return;
+  }
+
+  if (!inserting) replacement = undefined;
   clearPreview();
-  renderStage();
-  try {
-    url = await loadVideo(preview, selected);
-    if (sheet.source && sheet.cues.length && !matches(sheet.source, selected, preview.duration)) {
-      if (!window.confirm('This is a different video. Start a new cue sheet for it? Your current sheet will be replaced.')) {
-        releaseVideo(preview, url);
-        url = undefined;
-        if (file) await restorePreview(previousTime);
-        return;
-      }
-      sheet = emptySheet();
-    }
-    const outside = sheet.cues.find(cue => cue.start > preview.duration || cue.end > preview.duration);
-    if (outside) {
-      const bound = Math.max(outside.start, outside.end || 0);
-      if (bound - preview.duration >= 0.05) throw Error('A saved cue is past the end of this video. Open the matching file.');
-      sheet.cues = sheet.cues.map(cue => {
-        if (cue.start >= preview.duration && isRange(cue.type)) throw Error('A saved range is past the end of this video. Open the matching file.');
-        return { ...cue, start: Math.min(cue.start, preview.duration), ...(isRange(cue.type) ? { end: Math.min(cue.end, preview.duration) } : {}) };
-      });
-    }
-    file = selected;
-    sheet.source = { name: file.name, size: file.size, duration: preview.duration };
-    playback = new Playback(preview, acceptState, { cues: sheet.cues, base: state.base, volume: state.volume });
-    playback.emit();
-    notice('');
-    lastError = '';
-    closeEditor(false);
-    persist();
-    renderCues();
-  } catch (error) {
-    if (url) releaseVideo(preview, url);
-    url = undefined;
-    if (file) await restorePreview(previousTime);
-    notice(error.message);
-  } finally {
-    busy = false;
+  closeEditor(false);
+  activeId = clip?.id ?? null;
+  sheet = clip?.sheet ?? emptySheet();
+  file = clip?.file;
+  state = { time, duration: sheet.source?.duration ?? 0, paused: true, base: state.base, volume: state.volume };
+  lastError = '';
+  scrubActive = false;
+  notice('');
+  persist();
+  renderCues();
+  if (audience) {
+    loadAudienceClip(audience, time, autoplay, returning);
+    renderStage();
+  } else if (file) {
+    void restorePreview(time, autoplay, returning);
+  } else {
     renderStage();
   }
+}
+
+function switchDemo(demo) {
+  replacement = undefined;
+  clearPreview();
+  library.activeDemoId = demo.id;
+  setDemo(decodeDemo(demo.data));
+  const previous = mediaByDemo.get(demo.id) ?? [];
+  for (const clip of clips) {
+    clip.file = previous.find(item => sameSource(item.sheet.source, clip.sheet.source))?.file;
+  }
+  refreshDemoList();
+  const active = currentClip();
+  if (active) {
+    selectClip(active);
+    return;
+  }
+  closeEditor(false);
+  state = { time: 0, duration: 0, paused: true, base: state.base, volume: state.volume };
+  lastError = '';
+  scrubActive = false;
+  notice('');
+  persist();
+  renderCues();
+  renderStage();
+}
+
+function showDemoDialog(rename) {
+  renaming = rename;
+  $('#demo-dialog-title').textContent = rename ? 'Rename demo' : 'New demo';
+  $('#save-demo').textContent = rename ? 'Save name' : 'Create demo';
+  demoName.value = rename ? activeDemo().name : '';
+  nameError.textContent = '';
+  demoName.removeAttribute('aria-invalid');
+  demoDialog.showModal();
+  demoName.focus();
+  if (rename) demoName.select();
+}
+
+function saveDemoName(event) {
+  event.preventDefault();
+  const name = demoName.value.trim();
+  const current = activeDemo();
+  const error = !name || name.length > maxDemoName ? 'Enter a demo name of 1 to 80 characters.' :
+    hasDemoName(library.demos, name, renaming ? current.id : null) ? 'A demo already uses that name.' : '';
+  if (error) {
+    nameError.textContent = error;
+    demoName.setAttribute('aria-invalid', 'true');
+    demoName.focus();
+    return;
+  }
+  demoDialog.close();
+  if (renaming) {
+    current.name = name;
+    persist();
+    refreshDemoList();
+  } else {
+    const demo = newDemo(name);
+    library.demos.push(demo);
+    switchDemo(demo);
+  }
+}
+
+function deleteDemo() {
+  const current = activeDemo();
+  if (!window.confirm('Delete the saved demo “' + current.name + '” and its cues?')) return;
+  const index = library.demos.indexOf(current);
+  library.demos.splice(index, 1);
+  mediaByDemo.delete(current.id);
+  if (!library.demos.length) library.demos.push(newDemo('Untitled demo'));
+  switchDemo(library.demos[Math.min(index, library.demos.length - 1)]);
+  if (!busy) demoList.focus();
+}
+
+function advanceClip() {
+  if (busy || (audience && !audience.ready)) return false;
+  if (replacement) {
+    const source = clips.find(clip => clip.id === replacement.sourceId);
+    selectClip(source, { time: replacement.end, returning: true });
+    return true;
+  }
+  const next = followingClip();
+  if (!next) return false;
+  if (!next.file) {
+    notice('Reconnect ' + next.sheet.source.name + ' before continuing to the next clip.');
+    return true;
+  }
+  selectClip(next, { autoplay: true });
+  return true;
+}
+
+function playReplacement(cue) {
+  if (busy || (audience && !audience.ready)) return;
+  const target = clips.find(clip => clip.id === cue.targetId);
+  if (!target?.file) {
+    send('pause');
+    notice('Reconnect ' + (target?.sheet.source.name ?? 'the replacement clip') + ' to play this section.');
+    return;
+  }
+  replacement = { sourceId: activeId, label: cue.label, end: cue.end };
+  selectClip(target, { autoplay: true, inserting: true });
+}
+
+async function openVideos(selected, targetId) {
+  if (!selected.length || busy || audience) return;
+  busy = true;
+  playback?.command({ type: 'pause' });
+  renderStage();
+  const errors = [];
+  const wanted = clips.find(clip => clip.id === targetId);
+  const probe = document.createElement('video');
+  const originallyActive = currentClip();
+  const wasConnected = !!file;
+  try {
+    for (const candidate of selected) {
+      try {
+        const probeUrl = await loadVideo(probe, candidate);
+        const source = { name: candidate.name, size: candidate.size, duration: probe.duration };
+        releaseVideo(probe, probeUrl);
+        const existing = wanted || clips.find(clip => sameSource(clip.sheet.source, source) && !clip.file);
+        if (wanted && !sameSource(wanted.sheet.source, source))
+          throw Error('Choose the original file, ' + wanted.sheet.source.name + '.');
+        if (existing) {
+          existing.file = candidate;
+        } else if (!clips.some(clip => sameSource(clip.sheet.source, source))) {
+          const newSheet = decodeSheet({ ...emptySheet(), source, cues: clips.length ? [] : sheet.cues });
+          clips.push({ id: newId(), sheet: newSheet, file: candidate });
+        }
+      } catch (error) {
+        errors.push(candidate.name + ': ' + error.message);
+      }
+    }
+  } finally {
+    busy = false;
+  }
+  if ((!originallyActive && clips.length) || (!wasConnected && originallyActive?.file)) {
+    selectClip(originallyActive || clips[0]);
+  } else {
+    persist();
+    renderStage();
+  }
+  if (errors.length) notice(errors.join(' '));
 }
 
 function closeAudience(message, closeWindow = true) {
@@ -233,7 +450,7 @@ function openAudience() {
   const time = playback.time;
   clearPreview();
   state = { ...state, paused: true, time, error: '', action: undefined };
-  audience = { window: popup, session, time, ready: false };
+  audience = { window: popup, session, time, ready: false, loadId: 0 };
   audience.timeout = setTimeout(() => closeAudience('The audience window did not open. Try again.'), 20000);
   audience.monitor = setInterval(() => {
     if (popup.closed) closeAudience('Audience window closed. Rehearsal is paused.', false);
@@ -249,20 +466,107 @@ window.addEventListener('message', event => {
   const { port1, port2 } = new MessageChannel();
   active.port = port1;
   port1.onmessage = ({ data }) => {
-    if (audience !== active) return;
+    if (audience !== active || (data.loadId !== undefined && data.loadId !== active.loadId)) return;
     if (data.type === 'ready') {
       active.ready = true;
       clearTimeout(active.timeout);
       send('cues', sheet.cues);
       renderStage();
     } else if (data.type === 'state') acceptState(data.value);
+    else if (data.type === 'ended') advanceClip();
+    else if (data.type === 'replacement') playReplacement(data.value);
     else if (data.type === 'notice') notice(data.value);
     else if (data.type === 'error') closeAudience(data.value);
     else if (data.type === 'closed') closeAudience('Audience window closed. Rehearsal is paused.');
   };
   active.window.postMessage({ type: 'connect', session: active.session }, location.origin, [port2]);
-  port1.postMessage({ type: 'load', value: { file, cues: sheet.cues, base: state.base, volume: state.volume, time: active.time } });
+  loadAudienceClip(active, active.time, false);
 });
+
+function loadAudienceClip(active, time, autoplay, returning = false) {
+  active.ready = false;
+  const loadId = ++active.loadId;
+  clearTimeout(active.timeout);
+  active.timeout = setTimeout(() => closeAudience('The audience window could not load the clip. Rehearsal is paused.'), 20000);
+  active.port.postMessage({
+    type: 'load', loadId, value: { file, cues: sheet.cues, base: state.base, volume: state.volume, time, autoplay, returning }
+  });
+}
+
+function chooseFiles(clip) {
+  reconnectId = clip?.id;
+  videoInput.multiple = !clip;
+  videoInput.click();
+}
+
+function renderPlaylist() {
+  const list = $('#clip-list');
+  const focus = list.contains(document.activeElement) ? document.activeElement.dataset : null;
+  list.replaceChildren();
+  $('#clip-count').textContent = clips.length;
+  $('#playlist-empty').hidden = clips.length > 0;
+  for (const [index, clip] of clips.entries()) {
+    const { name, duration } = clip.sheet.source;
+    const active = clip.id === activeId;
+    const row = document.createElement('li');
+    row.className = 'clip-row';
+    row.dataset.active = active;
+    const select = document.createElement('button');
+    select.type = 'button';
+    select.className = 'clip-select';
+    select.dataset.clip = clip.id;
+    select.dataset.action = 'select';
+    select.disabled = busy || (audience && (!audience.ready || !clip.file));
+    if (active) select.setAttribute('aria-current', 'true');
+    select.innerHTML = '<span class="clip-order"></span><span class="clip-name"><strong></strong><span></span></span>';
+    select.querySelector('.clip-order').textContent = index + 1;
+    select.querySelector('strong').textContent = name;
+    select.querySelector('.clip-name > span').textContent =
+      timecode(duration) + (usedAsReplacement(clip.id) ? ' · Replacement clip' : '') +
+      (clip.file ? '' : ' · Reconnect file');
+    select.addEventListener('click', () => {
+      if (!clip.file) chooseFiles(clip);
+      else if (!active) selectClip(clip, { autoplay: !state.paused });
+    });
+    row.append(select);
+
+    const move = offset => {
+      clips.splice(index, 1);
+      clips.splice(index + offset, 0, clip);
+      persist();
+      renderPlaylist();
+    };
+    const up = createControl('up', 'Move ' + name + ' earlier', () => move(-1));
+    const down = createControl('down', 'Move ' + name + ' later', () => move(1));
+    const remove = createControl('trash', 'Remove ' + name, () => {
+      if (usedAsReplacement(clip.id)) {
+        notice('Remove the cues that use ' + name + ' as a replacement before removing this clip.');
+        return;
+      }
+      if (clip.sheet.cues.length && !window.confirm('Remove ' + name + ' and its cues from this demo?')) return;
+      clips.splice(index, 1);
+      if (active) selectClip(clips[index] ?? clips[index - 1]);
+      else {
+        persist();
+        renderStage();
+      }
+    });
+    up.disabled = busy || !!audience || index === 0;
+    down.disabled = busy || !!audience || index === clips.length - 1;
+    remove.disabled = busy || !!audience || !!replacement;
+    for (const [button, action] of [[up, 'up'], [down, 'down'], [remove, 'remove']]) {
+      button.dataset.clip = clip.id;
+      button.dataset.action = action;
+      row.append(button);
+    }
+    list.append(row);
+  }
+  if (focus) {
+    const buttons = [...list.querySelectorAll('button:enabled')];
+    (buttons.find(button => button.dataset.clip === focus.clip && button.dataset.action === focus.action) ??
+      buttons.find(button => button.dataset.clip === focus.clip) ?? $('#open-video')).focus();
+  }
+}
 
 function send(type, value) {
   const message = { type, value };
@@ -272,7 +576,9 @@ function send(type, value) {
 
 function enableTimelineSeek(time) {
   if (busy || !(playback || audience?.ready)) return;
-  send('seek', time);
+  const cue = rangeAt(sheet.cues, 'replace', time);
+  if (cue) playReplacement(cue);
+  else send('seek', time);
 }
 
 function renderCues() {
@@ -289,10 +595,12 @@ function renderCues() {
     seek.type = 'button';
     seek.className = 'cue-seek';
     seek.disabled = !canSeek;
-    seek.innerHTML = '<span class="cue-picto">' + icon(({ jump: 'flag', pause: 'pause', speed: 'speed', skip: 'skip' })[cue.type]) + '</span><span><strong></strong><span class="cue-detail"></span></span>';
+    seek.innerHTML = '<span class="cue-picto">' + icon(({ jump: 'flag', pause: 'pause', speed: 'speed', skip: 'skip', replace: 'replace' })[cue.type]) + '</span><span><strong></strong><span class="cue-detail"></span></span>';
     seek.querySelector('strong').textContent = cue.label;
+    const target = cue.type === 'replace' && clips.find(clip => clip.id === cue.targetId);
     seek.querySelector('.cue-detail').textContent = types[cue.type] + ' · ' + timecode(cue.start, true) +
-      (isRange(cue.type) ? '–' + timecode(cue.end, true) : '') + (cue.rate ? ' · ' + cue.rate + '×' : '');
+      (isRange(cue.type) ? '–' + timecode(cue.end, true) : '') +
+      (cue.rate ? ' · ' + cue.rate + '×' : '') + (target ? ' · ' + target.sheet.source.name : '');
     seek.title = 'Go to ' + cue.label + ' at ' + timecode(cue.start, true);
     seek.addEventListener('click', () => enableTimelineSeek(cue.start));
     const edit = createControl('edit', 'Edit ' + cue.label, () => openEditor(cue));
@@ -335,6 +643,7 @@ function updateCues(cues) {
   send('cues', sheet.cues);
   persist();
   renderCues();
+  renderPlaylist();
 }
 
 function closeEditor(focus = true) {
@@ -342,7 +651,7 @@ function closeEditor(focus = true) {
   editor.hidden = true;
   editor.replaceChildren();
   $('#cue-empty').hidden = !!sheet.cues.length;
-  $('#add').disabled = !file || busy;
+  $('#add').disabled = !file || busy || !!(audience && !audience.ready);
   if (focus) $('#add').focus();
 }
 
@@ -360,7 +669,13 @@ function openEditor(cue) {
         <div><label for="cue-start">${cue && isRange(cue.type) ? 'Start' : 'Timestamp'}</label><div class="time-field"><input id="cue-start" placeholder="00:00" aria-describedby="error-start"><button type="button" class="icon-button capture" aria-label="Set start to playhead" title="Use playhead">${icon('clock')}</button></div><small class="field-error" id="error-start"></small></div>
         <div id="end-field" hidden><label for="cue-end">End</label><div class="time-field"><input id="cue-end" placeholder="00:00" aria-describedby="error-end"><button type="button" class="icon-button capture" aria-label="Set end to playhead" title="Use playhead">${icon('clock')}</button></div><small class="field-error" id="error-end"></small></div>
       </div>
-      <div id="rate-field" hidden><label for="cue-rate">Speed</label><select id="cue-rate">${rates.map(rate => '<option value="' + rate + '">' + rate + '×</option>').join('')}</select></div>
+      <div id="rate-field" hidden><label for="cue-rate">Speed</label><select id="cue-rate" aria-describedby="error-rate">${rates.map(rate => '<option value="' + rate + '">' + rate + '×</option>').join('')}</select><small class="field-error" id="error-rate"></small></div>
+      <div id="target-field" hidden>
+        <label for="cue-target">Replacement clip</label>
+        <select id="cue-target" aria-describedby="target-hint error-target"><option value="">Choose a clip</option></select>
+        <p class="field-hint" id="target-hint"></p>
+        <small class="field-error" id="error-target"></small>
+      </div>
       <div class="editor-actions"><button type="button" class="button subtle cancel">Cancel</button><button class="button primary" type="submit">Save cue</button></div>
     </form>`;
   const form = editor.querySelector('form');
@@ -369,6 +684,12 @@ function openEditor(cue) {
   const start = $('#cue-start');
   const end = $('#cue-end');
   const rate = $('#cue-rate');
+  const target = $('#cue-target');
+  const otherClips = clips.filter(clip => clip.id !== activeId);
+  for (const clip of otherClips) target.add(new Option(clip.sheet.source.name, clip.id));
+  target.value = cue?.targetId ?? '';
+  $('#target-hint').textContent = otherClips.length ?
+    'Play the selected clip, then resume this one at End.' : 'Add another clip to this demo to use as a replacement.';
   label.value = cue?.label ?? '';
   type.value = cue?.type ?? 'jump';
   start.value = timecode(cue?.start ?? state.time, true);
@@ -377,6 +698,7 @@ function openEditor(cue) {
   function syncFields() {
     $('#end-field').hidden = !isRange(type.value);
     $('#rate-field').hidden = type.value !== 'speed';
+    $('#target-field').hidden = type.value !== 'replace';
     form.querySelector('label[for="cue-start"]').textContent = isRange(type.value) ? 'Start' : 'Timestamp';
   }
   syncFields();
@@ -394,13 +716,18 @@ function openEditor(cue) {
     const readTime = field => duration !== undefined && field.value.trim() === timecode(duration, true)
       ? duration : parseTime(field.value);
     const item = {
-      id: cue?.id ?? (crypto.randomUUID?.() || Math.random().toString(36).slice(2)),
+      id: cue?.id ?? newId(),
       label: label.value.trim(), type: type.value, start: readTime(start)
     };
     if (isRange(item.type)) item.end = readTime(end);
     if (item.type === 'speed') item.rate = Number(rate.value);
+    if (item.type === 'replace') item.targetId = target.value;
     const others = sheet.cues.filter(existing => existing.id !== item.id);
-    const error = validateCue(item, others, sheet.source?.duration);
+    let error = validateCue(item, others, sheet.source?.duration);
+    if (!error && item.type === 'replace') {
+      const conflict = replacementError(clips, activeId, item.targetId);
+      if (conflict) error = ['target', conflict];
+    }
     if (error) {
       const field = $('#cue-' + error[0]);
       $('#error-' + error[0]).textContent = error[1];
@@ -420,47 +747,63 @@ async function importSheet(selected) {
   busy = true;
   renderStage();
   try {
-    const imported = decodeSheet(JSON.parse(await selected.text()));
-    if (file && !matches(imported.source, file, state.duration)) {
-      clearPreview();
-      file = undefined;
-      state = { ...state, time: 0, duration: 0, paused: true, action: undefined, next: undefined };
-    }
-    sheet = imported;
-    closeEditor(false);
-    updateCues(sheet.cues);
-    notice(file ? 'Cue sheet imported.' : 'Cue sheet imported. Choose its local video to continue.');
-    renderStage();
-  } catch (error) {
-    notice(error instanceof SyntaxError ? 'This file is not valid JSON. Choose an exported Stagecue cue sheet.' : error.message);
-  } finally {
+    const data = JSON.parse(await selected.text());
+    const imported = decodeDemo(data);
+    const source = imported.legacy?.source ?? imported.clips[0]?.sheet.source;
+    const preferred = typeof data.demoName === 'string' && data.demoName.trim() ?
+      data.demoName : demoTitle(source?.name ?? selected.name);
+    const demo = newDemo(availableDemoName(library.demos, preferred), data);
+    library.demos.push(demo);
+    mediaByDemo.set(demo.id, clips.filter(clip => clip.file));
     busy = false;
+    switchDemo(demo);
+    notice(file ? 'Demo imported.' : 'Demo imported. Reconnect its local clips to continue.');
+  } catch (error) {
+    busy = false;
+    notice(error instanceof SyntaxError ? 'This file is not valid JSON. Choose an exported Stagecue cue sheet.' : error.message);
     renderStage();
   }
 }
 
 function exportSheet() {
-  const download = URL.createObjectURL(new Blob([JSON.stringify(sheet, null, 2) + '\n'], { type: 'application/json' }));
+  const name = activeDemo().name;
+  const demo = { ...encodeDemo(clips, replacement?.sourceId ?? activeId, sheet), demoName: name };
+  const download = URL.createObjectURL(new Blob([JSON.stringify(demo, null, 2) + '\n'], { type: 'application/json' }));
   const anchor = document.createElement('a');
   anchor.href = download;
-  anchor.download = (sheet.source?.name.replace(/\.[^.]+$/, '') || 'walkthrough') + '.stagecue.json';
+  anchor.download = name.replace(/[\\/:*?"<>|]/g, '-') + '.stagecue.json';
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(download), 1000);
 }
 
-$('#open-video').addEventListener('click', () => videoInput.click());
-$('#stage-open').addEventListener('click', () => audience ? audience.window.focus() : videoInput.click());
-videoInput.addEventListener('change', () => { void openVideo(videoInput.files[0]); videoInput.value = ''; });
+demoList.addEventListener('change', () => {
+  const demo = library.demos.find(entry => entry.id === demoList.value);
+  if (demo && !busy && !audience) switchDemo(demo);
+});
+$('#new-demo').addEventListener('click', () => showDemoDialog(false));
+$('#rename-demo').addEventListener('click', () => showDemoDialog(true));
+$('#delete-demo').addEventListener('click', deleteDemo);
+$('#cancel-demo').addEventListener('click', () => demoDialog.close());
+demoDialog.querySelector('form').addEventListener('submit', saveDemoName);
+$('#open-video').addEventListener('click', () => chooseFiles());
+$('#stage-open').addEventListener('click', () => audience ? audience.window.focus() : chooseFiles(currentClip()));
+videoInput.addEventListener('change', () => {
+  void openVideos([...videoInput.files], reconnectId);
+  videoInput.value = '';
+});
 $('#present').addEventListener('click', openAudience);
 $('#import').addEventListener('click', () => cueInput.click());
 cueInput.addEventListener('change', () => { void importSheet(cueInput.files[0]); cueInput.value = ''; });
 $('#export').addEventListener('click', exportSheet);
 $('#dismiss').addEventListener('click', () => notice(''));
 $('#add').addEventListener('click', () => openEditor());
-function toggle() { send(state.paused ? 'play' : 'pause'); }
+function toggle() {
+  if (state.paused && state.time >= state.duration && advanceClip()) return;
+  send(state.paused ? 'play' : 'pause');
+}
 $('#play').addEventListener('click', toggle);
-$('#previous').addEventListener('click', () => { if (previousJump) send('seek', previousJump.start); });
-$('#next').addEventListener('click', () => { if (nextJump) send('seek', nextJump.start); });
+$('#previous').addEventListener('click', () => { if (previousJump) enableTimelineSeek(previousJump.start); });
+$('#next').addEventListener('click', () => { if (nextJump) enableTimelineSeek(nextJump.start); });
 $('#speed').addEventListener('change', event => send('rate', Number(event.target.value)));
 $('#volume').addEventListener('input', event => send('volume', Number(event.target.value)));
 $('#mute').addEventListener('click', () => {
@@ -480,6 +823,7 @@ function finishScrub() {
 window.addEventListener('pointerup', finishScrub);
 window.addEventListener('pointercancel', finishScrub);
 document.addEventListener('keydown', event => {
+  if (demoDialog.open) return;
   if (event.key === 'Escape' && editorId) { closeEditor(); return; }
   if (event.defaultPrevented || event.target.closest('input, select, textarea, [contenteditable]') ||
       event.ctrlKey || event.metaKey || event.altKey || $('#play').disabled) return;
@@ -490,8 +834,8 @@ document.addEventListener('keydown', event => {
       break;
     case 'arrowleft': send('seek', state.time - 5); break;
     case 'arrowright': send('seek', state.time + 5); break;
-    case 'j': if (previousJump) send('seek', previousJump.start); break;
-    case 'k': if (nextJump) send('seek', nextJump.start); break;
+    case 'j': if (previousJump) enableTimelineSeek(previousJump.start); break;
+    case 'k': if (nextJump) enableTimelineSeek(nextJump.start); break;
     default: return;
   }
   event.preventDefault();
@@ -501,5 +845,7 @@ window.addEventListener('pagehide', () => {
   audience?.port?.close();
   clearPreview();
 });
+loadLibrary();
+refreshDemoList();
 renderCues();
 renderStage();

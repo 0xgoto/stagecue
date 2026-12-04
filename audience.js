@@ -12,26 +12,38 @@ let controller;
 let url;
 let port;
 
-function send(type, value) {
-  port?.postMessage({ type, value });
+function send(type, value, loadId) {
+  port?.postMessage({ type, value, loadId });
 }
 
 async function receive({ data }) {
-  if (data.type === 'load' && !controller) {
-    const { file, time, cues, base, volume } = data.value;
-    status.textContent = 'Opening video…';
+  if (data.type === 'load') {
+    const { loadId, value: { file, time, cues, base, volume, autoplay, returning } } = data;
+    controller?.destroy();
+    controller = undefined;
+    if (url) releaseVideo(video, url);
+    url = undefined;
+    unlock.hidden = true;
     try {
       url = await loadVideo(video, file);
       controller = new Playback(video, state => {
         unlock.hidden = !state.blocked;
-        send('state', state);
-      }, { cues, base, volume });
-      controller.seek(time);
+        send('state', state, loadId);
+      }, {
+        cues, base, volume,
+        onEnd: () => queueMicrotask(() => send('ended', undefined, loadId)),
+        onReplacement: cue => queueMicrotask(() => send('replacement', cue, loadId))
+      });
+      if (!returning && time > 0) controller.seek(time);
+      else if (!returning) controller.emit();
       status.hidden = true;
-      send('ready');
+      send('ready', undefined, loadId);
+      if (returning) controller.resumeAt(time);
+      else if (autoplay) void controller.play();
     } catch (error) {
-      send('error', error.message);
+      send('error', error.message, loadId);
       status.textContent = error.message;
+      status.hidden = false;
     }
   } else {
     controller?.command(data);

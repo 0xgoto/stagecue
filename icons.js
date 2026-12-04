@@ -4,6 +4,8 @@ const shapes = {
   download: '<path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4"/>',
   screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   diagonal: '<path d="M7 17 17 7M7 7h10v10"/>',
+  up: '<path d="m6 14 6-6 6 6"/>',
+  down: '<path d="m6 10 6 6 6-6"/>',
   film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4m10 0h4M3 15h4m10 0h4"/>',
   folder: '<path d="M3 17V6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
@@ -24,6 +26,7 @@ const shapes = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>',
   speed: '<path d="m3 5 9 7-9 7zm9 0 9 7-9 7"/>',
   skip: '<path d="m3 5 12 7-12 7zm16 0v14"/>',
+  replace: '<path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/>',
   fullscreen: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>'
 };
 

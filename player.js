@@ -35,9 +35,11 @@ export function releaseVideo(video, url) {
 }
 
 export class Playback {
-  constructor(video, notify, { cues = [], base = 1, volume = 1 } = {}) {
+  constructor(video, notify, { cues = [], base = 1, volume = 1, onEnd, onReplacement } = {}) {
     this.video = video;
     this.notify = notify;
+    this.onEnd = onEnd;
+    this.onReplacement = onReplacement;
     this.cues = sorted(cues);
     this.base = base;
     this.previous = video.currentTime;
@@ -77,8 +79,8 @@ export class Playback {
     const { video } = this;
     const time = this.time;
     const next = this.cues.find(cue =>
-      (cue.type === 'pause' && cue.start >= time && !this.usedPauses.has(cue.start)) ||
-      ((cue.type === 'skip' || cue.type === 'speed') && cue.start > time));
+      (cue.type === 'pause' && cue.start >= time && !this.usedPauses.has(cue.start) && !rangeAt(this.cues, 'replace', cue.start)) ||
+      ((cue.type === 'skip' || cue.type === 'speed' || cue.type === 'replace') && cue.start > time));
     this.notify({
       time, duration: video.duration, paused: video.paused, ended: video.ended,
       base: this.base, rate: video.playbackRate, volume: video.volume,
@@ -122,14 +124,37 @@ export class Playback {
     this.applyRate(cue.start);
   }
 
+  hitReplacement(cue) {
+    this.video.pause();
+    this.action = cue;
+    this.move(cue.start);
+    this.emit();
+    this.onReplacement?.(cue);
+  }
+
+  resumeAt(time) {
+    this.seek(time);
+    const pause = this.cues.find(cue => cue.type === 'pause' && cue.start === time);
+    if (pause && !rangeAt(this.cues, 'replace', time)) {
+      this.hitPause(pause);
+      this.emit();
+    } else if (time >= this.video.duration) {
+      this.onEnd?.();
+    } else {
+      void this.play();
+    }
+  }
+
   advanceSkip(cue) {
     let destination = cue.end;
-    let next = this.cues.find(item => item.type === 'pause' && item.start === destination);
+    const pauseAt = time => !rangeAt(this.cues, 'replace', time) &&
+      this.cues.find(item => item.type === 'pause' && item.start === time);
+    let next = pauseAt(destination);
     while (!next) {
       const adjacent = rangeAt(this.cues, 'skip', destination);
       if (!adjacent) break;
       destination = adjacent.end;
-      next = this.cues.find(item => item.type === 'pause' && item.start === destination);
+      next = pauseAt(destination);
     }
     if (next) {
       this.hitPause(next);
@@ -138,6 +163,10 @@ export class Playback {
     this.action = { ...cue, end: destination };
     this.move(destination);
     this.applyRate(destination);
+    if (destination >= this.video.duration) {
+      this.video.pause();
+      this.onEnd?.();
+    }
     return destination < this.video.duration;
   }
 
@@ -149,6 +178,10 @@ export class Playback {
       const cue = crossing(this.cues, this.previous, currentTime, this.usedPauses);
       if (cue?.type === 'pause') this.hitPause(cue);
       else if (cue?.type === 'skip') this.advanceSkip(cue);
+      else if (cue?.type === 'replace') {
+        this.hitReplacement(cue);
+        return;
+      }
       else {
         this.previous = currentTime;
         const previousRate = this.video.playbackRate;
@@ -159,6 +192,8 @@ export class Playback {
       changed ||= !!cue;
     }
     if (changed || performance.now() - this.lastReport >= 85) this.emit();
+    if (ended && this.action?.type !== 'pause' && this.action?.type !== 'replace' &&
+        this.time >= this.video.duration) this.onEnd?.();
   }
 
   async play() {
@@ -173,6 +208,11 @@ export class Playback {
     const skip = rangeAt(this.cues, 'skip', this.time);
     if (skip && !this.advanceSkip(skip)) {
       this.emit();
+      return;
+    }
+    const replacement = rangeAt(this.cues, 'replace', this.time);
+    if (replacement) {
+      this.hitReplacement(replacement);
       return;
     }
     this.applyRate();
