@@ -1,4 +1,4 @@
-import { decodeDemo, decodeSheet, encodeDemo, isRange, parseTime, rangeAt, rates, replacementError, sorted, timecode, types, validateCue } from './cues.js';
+import { decodeDemo, decodeSheet, encodeDemo, isRange, maxPartName, navigationTargets, parseTime, rangeAt, rates, replacementError, sorted, timecode, types, validateCue } from './cues.js';
 import { icon, mountIcons } from './icons.js';
 import { availableDemoName, decodeLibrary, hasDemoName, maxDemoName } from './library.js';
 import { Playback, loadVideo, releaseVideo } from './player.js';
@@ -15,10 +15,16 @@ const markers = $('#markers');
 const videoInput = $('#video-file');
 const cueInput = $('#cue-file');
 const controls = ['#play', '#scrub', '#volume', '#mute', '#speed'].map($);
+const navigationButtons = {
+  previousCue: $('#previous'), nextCue: $('#next'),
+  previousPart: $('#previous-part'), nextPart: $('#next-part')
+};
 const demoList = $('#demo-list');
 const demoDialog = $('#demo-dialog');
 const demoName = $('#demo-name');
 const nameError = $('#demo-name-error');
+const partDialog = $('#part-dialog');
+const partName = $('#part-name');
 const mediaByDemo = new Map();
 let library;
 let storageReady = true;
@@ -39,11 +45,12 @@ let playback;
 let audience;
 let busy = false;
 let editorId = null;
+let editingPartId = null;
 let scrubActive = false;
 let lastVolume = 1;
 let state = { time: 0, duration: 0, paused: true, base: 1, volume: 1 };
-let previousJump;
-let nextJump;
+let cueAnchorId;
+let navigation;
 let lastError = '';
 
 mountIcons();
@@ -138,7 +145,7 @@ function renderStage() {
   $('#open-video').disabled = busy || remote;
   $('#present').disabled = !remote && (!file || busy);
   $('#present-label').textContent = remote ? 'Close audience window' : 'Open audience window';
-  $('#add').disabled = !file || busy || (remote && !audience.ready) || !!editorId;
+  syncCueControls();
   $('#import').disabled = busy || remote;
   $('#export').disabled = !clips.length && !sheet.cues.length;
   demoList.disabled = busy || remote;
@@ -153,10 +160,8 @@ function renderStage() {
 function renderPlayback() {
   const ready = !busy && !!(playback || audience?.ready);
   controls.forEach(el => { el.disabled = !ready; });
-  previousJump = sheet.cues.findLast(cue => cue.type === 'jump' && cue.start < state.time - 0.35);
-  nextJump = sheet.cues.find(cue => cue.type === 'jump' && cue.start > state.time + 0.15);
-  $('#previous').disabled = !ready || !previousJump;
-  $('#next').disabled = !ready || !nextJump;
+  navigation = navigationTargets(sheet.cues, sheet.parts ?? [], state.time, cueAnchorId);
+  for (const [key, button] of Object.entries(navigationButtons)) button.disabled = !ready || !navigation[key];
   const play = $('#play');
   play.setAttribute('aria-label', state.paused ? 'Play' : 'Pause');
   const playIcon = state.paused ? 'play' : 'pause';
@@ -257,6 +262,7 @@ function selectClip(clip, { autoplay = false, time = 0, returning = false, inser
 
   if (!inserting) replacement = undefined;
   clearPreview();
+  if (partDialog.open) partDialog.close();
   closeEditor(false);
   activeId = clip?.id ?? null;
   sheet = clip?.sheet ?? emptySheet();
@@ -264,6 +270,7 @@ function selectClip(clip, { autoplay = false, time = 0, returning = false, inser
   state = { time, duration: sheet.source?.duration ?? 0, paused: true, base: state.base, volume: state.volume };
   lastError = '';
   scrubActive = false;
+  cueAnchorId = undefined;
   notice('');
   persist();
   renderCues();
@@ -279,6 +286,7 @@ function selectClip(clip, { autoplay = false, time = 0, returning = false, inser
 
 function switchDemo(demo) {
   replacement = undefined;
+  if (partDialog.open) partDialog.close();
   clearPreview();
   library.activeDemoId = demo.id;
   setDemo(decodeDemo(demo.data));
@@ -296,6 +304,7 @@ function switchDemo(demo) {
   state = { time: 0, duration: 0, paused: true, base: state.base, volume: state.volume };
   lastError = '';
   scrubActive = false;
+  cueAnchorId = undefined;
   notice('');
   persist();
   renderCues();
@@ -400,7 +409,9 @@ async function openVideos(selected, targetId) {
         if (existing) {
           existing.file = candidate;
         } else if (!clips.some(clip => sameSource(clip.sheet.source, source))) {
-          const newSheet = decodeSheet({ ...emptySheet(), source, cues: clips.length ? [] : sheet.cues });
+          const newSheet = decodeSheet({
+            ...emptySheet(), source, cues: clips.length ? [] : sheet.cues, parts: clips.length ? undefined : sheet.parts
+          });
           clips.push({ id: newId(), sheet: newSheet, file: candidate });
         }
       } catch (error) {
@@ -574,19 +585,101 @@ function send(type, value) {
   else playback?.command(message);
 }
 
-function enableTimelineSeek(time) {
+function seekTimeline(time) {
+  cueAnchorId = undefined;
+  send('seek', time);
+}
+
+function goToCue(cue, start = false) {
+  if (!cue) return;
   if (busy || !(playback || audience?.ready)) return;
-  const cue = rangeAt(sheet.cues, 'replace', time);
-  if (cue) playReplacement(cue);
-  else send('seek', time);
+  cueAnchorId = cue.id;
+  const replacementCue = rangeAt(sheet.cues, 'replace', cue.start);
+  if (replacementCue) playReplacement(replacementCue);
+  else send('activate-cue', { id: cue.id, start });
+}
+
+function syncCueControls() {
+  const blocked = busy || (audience && !audience.ready);
+  $('#add').disabled = !file || blocked || !!editorId;
+  $('#add-part').disabled = !sheet.source || blocked;
+  cueList.querySelectorAll('.part-add-cue').forEach(button => { button.disabled = $('#add').disabled; });
+  cueList.querySelectorAll('.part-play-cue').forEach(button => {
+    button.disabled = !file || blocked || button.dataset.hasCue === 'false';
+  });
+}
+
+function partHeading(label) {
+  const heading = document.createElement('span');
+  heading.className = 'cue-part-name';
+  heading.textContent = label;
+  return heading;
+}
+
+function renderPart(part, index) {
+  const row = document.createElement('li');
+  row.className = 'cue-part';
+  const header = document.createElement('div');
+  header.className = 'cue-part-head';
+  const list = document.createElement('ol');
+  list.id = 'part-cues-' + index;
+  list.className = 'part-cues';
+  const partCues = sheet.cues.filter(cue => cue.partId === part.id);
+  const count = partCues.length;
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'cue-part-toggle';
+  toggle.setAttribute('aria-controls', list.id);
+  const arrow = document.createElement('span');
+  const badge = document.createElement('span');
+  badge.className = 'count';
+  badge.textContent = count;
+  badge.setAttribute('aria-label', count + (count === 1 ? ' cue' : ' cues'));
+  toggle.append(arrow, partHeading(part.name), badge);
+  const sync = () => {
+    toggle.setAttribute('aria-expanded', !part.collapsed);
+    arrow.innerHTML = icon(part.collapsed ? 'right' : 'down');
+    list.hidden = part.collapsed;
+  };
+  sync();
+  toggle.addEventListener('click', () => {
+    part.collapsed = !part.collapsed;
+    sync();
+    persist();
+  });
+  const add = createControl('plus', 'Add cue to ' + part.name, () => openEditor(null, part.id));
+  add.classList.add('part-add-cue');
+  const play = createControl('play', 'Play part ' + part.name, () => goToCue(partCues[0], true));
+  play.classList.add('part-play-cue');
+  play.dataset.hasCue = count > 0;
+  header.append(toggle, play, add,
+    createControl('edit', 'Rename part ' + part.name, () => showPartDialog(part)),
+    createControl('trash', 'Remove part ' + part.name, () => removePart(part)));
+  row.append(header, list);
+  if (!count) {
+    const empty = document.createElement('li');
+    empty.className = 'part-empty';
+    empty.textContent = 'No cues in this part.';
+    list.append(empty);
+  }
+  cueList.append(row);
+  return list;
 }
 
 function renderCues() {
   cueList.replaceChildren();
   markers.replaceChildren();
-  $('#cue-empty').hidden = !!sheet.cues.length || !!editorId;
+  const parts = sheet.parts ?? [];
+  $('#cue-empty').hidden = !!sheet.cues.length || !!parts.length || !!editorId;
   $('#cue-count').textContent = sheet.cues.length;
   const canSeek = !busy && !!(playback || audience?.ready);
+  const partLists = new Map(parts.map((part, index) => [part.id, renderPart(part, index)]));
+  if (parts.length && sheet.cues.some(cue => !cue.partId)) {
+    const divider = document.createElement('li');
+    divider.className = 'cue-part-divider';
+    divider.append(partHeading('Ungrouped'));
+    cueList.append(divider);
+  }
   for (const cue of sheet.cues) {
     const row = document.createElement('li');
     row.className = 'cue-row';
@@ -602,15 +695,15 @@ function renderCues() {
       (isRange(cue.type) ? '–' + timecode(cue.end, true) : '') +
       (cue.rate ? ' · ' + cue.rate + '×' : '') + (target ? ' · ' + target.sheet.source.name : '');
     seek.title = 'Go to ' + cue.label + ' at ' + timecode(cue.start, true);
-    seek.addEventListener('click', () => enableTimelineSeek(cue.start));
+    seek.addEventListener('click', () => goToCue(cue));
     const edit = createControl('edit', 'Edit ' + cue.label, () => openEditor(cue));
     const remove = createControl('trash', 'Delete ' + cue.label, () => {
       if (editorId === cue.id) closeEditor(false);
       updateCues(sheet.cues.filter(item => item.id !== cue.id));
-      (cueList.querySelector('.cue-seek') || $('#add')).focus();
+      (cueList.querySelector('.part-cues:not([hidden]) .cue-seek:enabled, :scope > .cue-row .cue-seek:enabled') || $('#add')).focus();
     });
     row.append(seek, edit, remove);
-    cueList.append(row);
+    (partLists.get(cue.partId) ?? cueList).append(row);
     if (sheet.source?.duration) {
       const marker = document.createElement('button');
       marker.type = 'button';
@@ -621,10 +714,11 @@ function renderCues() {
       if (isRange(cue.type)) marker.style.setProperty('--length', ((cue.end - cue.start) / sheet.source.duration * 100) + '%');
       marker.title = seek.title;
       marker.setAttribute('aria-label', seek.title);
-      marker.addEventListener('click', () => enableTimelineSeek(cue.start));
+      marker.addEventListener('click', () => goToCue(cue));
       markers.append(marker);
     }
   }
+  syncCueControls();
 }
 
 function createControl(symbol, label, click) {
@@ -650,20 +744,81 @@ function closeEditor(focus = true) {
   editorId = null;
   editor.hidden = true;
   editor.replaceChildren();
-  $('#cue-empty').hidden = !!sheet.cues.length;
-  $('#add').disabled = !file || busy || !!(audience && !audience.ready);
+  $('#cue-empty').hidden = !!sheet.cues.length || !!sheet.parts?.length;
+  syncCueControls();
   if (focus) $('#add').focus();
 }
 
-function openEditor(cue) {
+function fillPartOptions(selected = $('#cue-part')?.value) {
+  const options = $('#cue-part');
+  if (!options) return;
+  const parts = sheet.parts ?? [];
+  options.replaceChildren(new Option('Ungrouped', ''),
+    ...parts.map(part => new Option(part.name, part.id)));
+  options.value = parts.some(part => part.id === selected) ? selected : '';
+  $('#cue-part-field').hidden = !parts.length;
+}
+
+function showPartDialog(part) {
+  editingPartId = part?.id ?? null;
+  $('#part-dialog-title').textContent = part ? 'Rename part' : 'Add part';
+  $('#save-part').textContent = part ? 'Save name' : 'Add part';
+  partName.value = part?.name ?? '';
+  $('#part-name-error').textContent = '';
+  partName.removeAttribute('aria-invalid');
+  partDialog.showModal();
+  partName.focus();
+  if (part) partName.select();
+}
+
+function savePart(event) {
+  event.preventDefault();
+  const name = partName.value.trim();
+  const parts = sheet.parts ?? [];
+  const duplicate = parts.some(part => part.id !== editingPartId && part.name.toLowerCase() === name.toLowerCase());
+  const error = !name || name.length > maxPartName ? 'Enter a part name of 1 to 60 characters.' :
+    duplicate ? 'This clip already has a part with that name.' : '';
+  if (error) {
+    $('#part-name-error').textContent = error;
+    partName.setAttribute('aria-invalid', 'true');
+    partName.focus();
+    return;
+  }
+  const existing = parts.find(part => part.id === editingPartId);
+  if (existing) existing.name = name;
+  else sheet.parts = [...parts, { id: newId(), name, collapsed: false }];
+  partDialog.close();
+  persist();
+  fillPartOptions();
+  renderCues();
+  $('#add-part').focus();
+}
+
+function removePart(part) {
+  const hasCues = sheet.cues.some(cue => cue.partId === part.id);
+  if (hasCues && !window.confirm('Remove the part “' + part.name + '”? Its cues will move to Ungrouped.')) return;
+  sheet.parts = sheet.parts.filter(item => item.id !== part.id);
+  if (!sheet.parts.length) delete sheet.parts;
+  const cues = sheet.cues.map(cue => {
+    if (cue.partId !== part.id) return cue;
+    const { partId, ...ungrouped } = cue;
+    return ungrouped;
+  });
+  fillPartOptions();
+  updateCues(cues);
+  $('#add-part').focus();
+}
+
+function openEditor(cue, partId = cue?.partId) {
   editorId = cue?.id || 'new';
   $('#cue-empty').hidden = true;
-  $('#add').disabled = true;
+  syncCueControls();
   editor.hidden = false;
   editor.innerHTML = `
     <form class="cue-form">
       <div class="editor-head"><h3>${cue ? 'Edit cue' : 'New cue'}</h3><button type="button" class="icon-button cancel-icon" aria-label="Cancel editing">${icon('x')}</button></div>
       <label for="cue-label">Label</label><input id="cue-label" maxlength="100" placeholder="e.g. Introduce the dashboard" aria-describedby="error-label"><small class="field-error" id="error-label"></small>
+      <div id="cue-part-field" hidden><label for="cue-part">Part</label><select id="cue-part"></select></div>
       <label for="cue-type">Action</label><select id="cue-type">${Object.entries(types).map(([value, label]) => '<option value="' + value + '">' + label + '</option>').join('')}</select>
       <div class="cue-fields">
         <div><label for="cue-start">${cue && isRange(cue.type) ? 'Start' : 'Timestamp'}</label><div class="time-field"><input id="cue-start" placeholder="00:00" aria-describedby="error-start"><button type="button" class="icon-button capture" aria-label="Set start to playhead" title="Use playhead">${icon('clock')}</button></div><small class="field-error" id="error-start"></small></div>
@@ -685,12 +840,14 @@ function openEditor(cue) {
   const end = $('#cue-end');
   const rate = $('#cue-rate');
   const target = $('#cue-target');
+  const part = $('#cue-part');
   const otherClips = clips.filter(clip => clip.id !== activeId);
   for (const clip of otherClips) target.add(new Option(clip.sheet.source.name, clip.id));
   target.value = cue?.targetId ?? '';
   $('#target-hint').textContent = otherClips.length ?
     'Play the selected clip, then resume this one at End.' : 'Add another clip to this demo to use as a replacement.';
   label.value = cue?.label ?? '';
+  fillPartOptions(partId);
   type.value = cue?.type ?? 'jump';
   start.value = timecode(cue?.start ?? state.time, true);
   end.value = cue?.end === undefined ? '' : timecode(cue.end, true);
@@ -722,6 +879,7 @@ function openEditor(cue) {
     if (isRange(item.type)) item.end = readTime(end);
     if (item.type === 'speed') item.rate = Number(rate.value);
     if (item.type === 'replace') item.targetId = target.value;
+    if (part.value) item.partId = part.value;
     const others = sheet.cues.filter(existing => existing.id !== item.id);
     let error = validateCue(item, others, sheet.source?.duration);
     if (!error && item.type === 'replace') {
@@ -735,6 +893,8 @@ function openEditor(cue) {
       field.focus();
       return;
     }
+    const selectedPart = sheet.parts?.find(part => part.id === item.partId);
+    if (selectedPart) selectedPart.collapsed = false;
     closeEditor(false);
     updateCues([...others, item]);
     $('#add').focus();
@@ -785,6 +945,9 @@ $('#rename-demo').addEventListener('click', () => showDemoDialog(true));
 $('#delete-demo').addEventListener('click', deleteDemo);
 $('#cancel-demo').addEventListener('click', () => demoDialog.close());
 demoDialog.querySelector('form').addEventListener('submit', saveDemoName);
+$('#add-part').addEventListener('click', () => showPartDialog());
+$('#cancel-part').addEventListener('click', () => partDialog.close());
+partDialog.querySelector('form').addEventListener('submit', savePart);
 $('#open-video').addEventListener('click', () => chooseFiles());
 $('#stage-open').addEventListener('click', () => audience ? audience.window.focus() : chooseFiles(currentClip()));
 videoInput.addEventListener('change', () => {
@@ -799,11 +962,12 @@ $('#dismiss').addEventListener('click', () => notice(''));
 $('#add').addEventListener('click', () => openEditor());
 function toggle() {
   if (state.paused && state.time >= state.duration && advanceClip()) return;
-  send(state.paused ? 'play' : 'pause');
+  send('toggle');
 }
 $('#play').addEventListener('click', toggle);
-$('#previous').addEventListener('click', () => { if (previousJump) enableTimelineSeek(previousJump.start); });
-$('#next').addEventListener('click', () => { if (nextJump) enableTimelineSeek(nextJump.start); });
+for (const [key, button] of Object.entries(navigationButtons)) {
+  button.addEventListener('click', () => goToCue(navigation[key]));
+}
 $('#speed').addEventListener('change', event => send('rate', Number(event.target.value)));
 $('#volume').addEventListener('input', event => send('volume', Number(event.target.value)));
 $('#mute').addEventListener('click', () => {
@@ -813,17 +977,17 @@ $('#mute').addEventListener('click', () => {
 scrub.addEventListener('pointerdown', () => { scrubActive = true; });
 scrub.addEventListener('input', () => {
   if (scrubActive) renderPlayback();
-  else send('seek', Number(scrub.value));
+  else seekTimeline(Number(scrub.value));
 });
 function finishScrub() {
   if (!scrubActive) return;
   scrubActive = false;
-  send('seek', Number(scrub.value));
+  seekTimeline(Number(scrub.value));
 }
 window.addEventListener('pointerup', finishScrub);
 window.addEventListener('pointercancel', finishScrub);
 document.addEventListener('keydown', event => {
-  if (demoDialog.open) return;
+  if (demoDialog.open || partDialog.open) return;
   if (event.key === 'Escape' && editorId) { closeEditor(); return; }
   if (event.defaultPrevented || event.target.closest('input, select, textarea, [contenteditable]') ||
       event.ctrlKey || event.metaKey || event.altKey || $('#play').disabled) return;
@@ -832,10 +996,10 @@ document.addEventListener('keydown', event => {
       if (event.target.closest('button, a')) return;
       if (!event.repeat) toggle();
       break;
-    case 'arrowleft': send('seek', state.time - 5); break;
-    case 'arrowright': send('seek', state.time + 5); break;
-    case 'j': if (previousJump) enableTimelineSeek(previousJump.start); break;
-    case 'k': if (nextJump) enableTimelineSeek(nextJump.start); break;
+    case 'arrowleft': seekTimeline(state.time - 5); break;
+    case 'arrowright': seekTimeline(state.time + 5); break;
+    case 'j': goToCue(navigation.previousCue); break;
+    case 'k': goToCue(navigation.nextCue); break;
     default: return;
   }
   event.preventDefault();

@@ -61,10 +61,12 @@
             <div class="markers" id="markers" aria-label="Timeline cues"></div>
           </div>
           <div class="transport-row">
-            <div class="control-group">
-              <button class="icon-button jump-control" id="previous" type="button" aria-label="Previous jump point" title="Previous jump point (J)" disabled><span data-icon="previous"></span></button>
+            <div class="control-group" role="group" aria-label="Playback and navigation">
+              <button class="icon-button" id="previous-part" type="button" aria-label="Previous part" title="Previous part" disabled><span data-icon="previous-part"></span></button>
+              <button class="icon-button" id="previous" type="button" aria-label="Previous cue" title="Previous cue (J)" disabled><span data-icon="previous"></span></button>
               <button class="play-button icon-button" id="play" type="button" aria-label="Play" title="Play or pause (Space)" disabled><span data-icon="play"></span></button>
-              <button class="icon-button jump-control" id="next" type="button" aria-label="Next jump point" title="Next jump point (K)" disabled><span data-icon="next"></span></button>
+              <button class="icon-button" id="next" type="button" aria-label="Next cue" title="Next cue (K)" disabled><span data-icon="next"></span></button>
+              <button class="icon-button" id="next-part" type="button" aria-label="Next part" title="Next part" disabled><span data-icon="next-part"></span></button>
             </div>
             <div class="control-group secondary-controls">
               <button class="icon-button" id="mute" aria-label="Mute" title="Mute" disabled><span data-icon="volume"></span></button>
@@ -88,7 +90,10 @@
       <section class="cue-panel panel" aria-labelledby="cue-heading">
         <header class="panel-head">
           <div class="panel-title"><span data-icon="list"></span><h2 id="cue-heading">Cue sheet</h2><span id="cue-count" class="count">0</span></div>
-          <button class="button small ink" id="add" disabled><span data-icon="plus"></span>Add cue</button>
+          <div class="cue-actions">
+            <button class="button small outline" id="add-part" type="button" disabled>Add part</button>
+            <button class="button small ink" id="add" type="button" disabled><span data-icon="plus"></span>Add cue</button>
+          </div>
         </header>
         <div id="cue-editor" hidden></div>
         <div id="cue-content" class="cue-content">
@@ -104,12 +109,12 @@
       </div>
     </div>
     <footer class="page-footer">
-      <div class="shortcut-list"><span data-icon="keyboard"></span><span class="shortcut-item"><kbd>Space</kbd> Play / pause</span><span class="shortcut-item"><kbd>←</kbd> <kbd>→</kbd> 5-sec seek</span><span class="shortcut-item"><kbd>J</kbd> <kbd>K</kbd> Jump points</span></div>
+      <div class="shortcut-list"><span data-icon="keyboard"></span><span class="shortcut-item"><kbd>Space</kbd> Play / pause</span><span class="shortcut-item"><kbd>←</kbd> <kbd>→</kbd> 5-sec seek</span><span class="shortcut-item"><kbd>J</kbd> <kbd>K</kbd> Previous / next cue</span></div>
       <span class="local-note"><span data-icon="lock"></span>Video stays on this device</span>
     </footer>
     <input id="video-file" type="file" accept="video/*,.mp4,.webm,.mov,.m4v" multiple hidden>
     <input id="cue-file" type="file" accept="application/json,.json" hidden>
-    <dialog id="demo-dialog" aria-labelledby="demo-dialog-title">
+    <dialog class="name-dialog" id="demo-dialog" aria-labelledby="demo-dialog-title">
       <form method="dialog" class="demo-form">
         <h2 id="demo-dialog-title">New demo</h2>
         <label for="demo-name">Demo name</label>
@@ -118,6 +123,18 @@
         <div class="editor-actions">
           <button type="button" class="button subtle" id="cancel-demo">Cancel</button>
           <button type="submit" class="button primary" id="save-demo">Create demo</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="name-dialog" id="part-dialog" aria-labelledby="part-dialog-title">
+      <form method="dialog" class="demo-form">
+        <h2 id="part-dialog-title">Add part</h2>
+        <label for="part-name">Part name</label>
+        <input id="part-name" maxlength="60" placeholder="e.g. Intro" aria-describedby="part-name-error" required>
+        <p class="field-error" id="part-name-error" role="alert"></p>
+        <div class="editor-actions">
+          <button type="button" class="button subtle" id="cancel-part">Cancel</button>
+          <button type="submit" class="button primary" id="save-part">Add part</button>
         </div>
       </form>
     </dialog>

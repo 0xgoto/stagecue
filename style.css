@@ -74,8 +74,8 @@ h1, h2, h3, p { margin: 0; }
 .demo-bar { justify-content: space-between; padding: 8px 12px; margin-bottom: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; }
 .demo-picker label { font-size: 13px; font-weight: 690; white-space: nowrap; }
 #demo-list { width: min(285px, 34vw); min-width: 0; min-height: 34px; padding: 4px 7px; font-size: 13px; text-overflow: ellipsis; }
-#demo-dialog { width: min(440px, calc(100% - 28px)); padding: 0; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 13px; }
-#demo-dialog::backdrop { background: #231e2a80; }
+.name-dialog { width: min(440px, calc(100% - 28px)); padding: 0; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 13px; }
+.name-dialog::backdrop { background: #231e2a80; }
 .demo-form { padding: 20px; }
 .demo-form h2 { margin-bottom: 15px; font-size: 19px; }
 .demo-form label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 13px; font-weight: 690; }
@@ -148,8 +148,9 @@ input[type="range"] { margin: 0; accent-color: var(--focus); }
 [data-type="speed"] { --cue-color: var(--speed); --cue-tint: #dff0e9; }
 [data-type="skip"] { --cue-color: var(--skip); --cue-tint: #f4ead5; }
 [data-type="replace"] { --cue-color: #205d90; --cue-tint: #deedf9; }
-.transport-row { min-height: 43px; justify-content: space-between; gap: 8px; }
+.transport-row { min-height: 43px; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .control-group { gap: 7px; }
+.part-play-cue:not(:disabled) { color: var(--focus); }
 .icon-button { width: 33px; height: 33px; flex: 0 0 auto; border-radius: 6px; padding: 0; color: var(--muted); }
 .icon-button:not(:disabled):hover { color: var(--ink); background: #ede7f1; }
 .icon-button:disabled { opacity: .44; }
@@ -176,6 +177,17 @@ select { color: var(--ink); background: var(--panel); border: 1px solid var(--li
 .cue-empty h3 { font-size: 15px; }
 .cue-empty p { max-width: 25ch; margin-top: 6px; color: var(--muted); font-size: 13px; line-height: 1.53; }
 .cue-list { margin: 0; padding: 0; list-style: none; max-height: min(50vh, 470px); overflow-y: auto; }
+.cue-actions { display: flex; align-items: center; gap: 5px; }
+.cue-actions .button { padding-inline: 8px; gap: 5px; }
+.part-cues { margin: 0; padding: 0 0 0 8px; list-style: none; }
+.cue-part-head, .cue-part-toggle { display: flex; align-items: center; min-width: 0; }
+.cue-part-head { gap: 2px; padding: 3px 10px 3px 8px; background: #f3edf7; border-bottom: 1px solid var(--line); }
+.cue-part-toggle { flex: 1; gap: 7px; min-height: 35px; padding: 3px 5px; border: 0; border-radius: 6px; text-align: left; background: transparent; }
+.cue-part-toggle:hover { background: #ede3f3; }
+.cue-part-toggle > span:first-child { color: var(--muted); }
+.cue-part-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; font-weight: 690; }
+.cue-part-divider { padding: 9px 12px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.part-empty { padding: 10px 11px; color: var(--muted); font-size: 12px; }
 .cue-row { display: flex; align-items: center; gap: 3px; padding: 5px 10px 5px 8px; border-bottom: 1px solid #ede6ef; }
 .cue-seek { display: flex; gap: 9px; width: 100%; min-width: 0; align-items: center; text-align: left; min-height: 45px; padding: 4px; border: 0; border-radius: 6px; background: transparent; }
 .cue-seek:not(:disabled):hover { background: #f0eaf2; }
@@ -195,7 +207,7 @@ select { color: var(--ink); background: var(--panel); border: 1px solid var(--li
 .cue-form input, .cue-form select { width: 100%; min-height: 34px; padding: 4px 7px; border: 1px solid #d6cbdf; border-radius: 5px; color: var(--ink); background: #fffcff; font-size: 13px; }
 .cue-form input::placeholder { color: #71627a; }
 .cue-form [aria-invalid="true"] { border-color: #b33f36; }
-#cue-type, .cue-fields, #rate-field { margin-bottom: 8px; }
+#cue-type, #cue-part-field, .cue-fields, #rate-field { margin-bottom: 8px; }
 .field-hint { margin: 5px 0 8px; color: var(--muted); font-size: 12px; }
 #cue-label { margin-bottom: 4px; }
 .cue-fields { display: flex; gap: 8px; }
@@ -248,6 +260,7 @@ kbd { min-width: 19px; padding: 2px 4px; text-align: center; font: 11px ui-monos
   .page-head { padding-block: 30px 23px; }
 }
 @media (max-width: 340px) {
+  .cue-actions [data-icon] { display: none; }
   .brand { font-size: 17px; }
   .brand-mark { width: 23px; height: 23px; }
   .brand-mark svg { width: 17px; height: 17px; }

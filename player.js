@@ -201,7 +201,7 @@ export class Playback {
     this.error = '';
     this.blocked = false;
     this.action = undefined;
-    if (this.video.ended) {
+    if (this.video.ended && this.time >= this.video.duration) {
       this.usedPauses.clear();
       this.move(0);
     }
@@ -227,10 +227,37 @@ export class Playback {
     this.emit();
   }
 
+  activateCue(cue, start) {
+    if (cue.type === 'pause') {
+      this.seek(cue.start);
+      this.hitPause(cue);
+      this.emit();
+      return;
+    }
+    const shouldPlay = start || !this.video.paused;
+    this.seek(cue.start);
+    if (!shouldPlay) return;
+    if (cue.type === 'skip' && !this.advanceSkip(cue)) {
+      this.emit();
+      return;
+    }
+    void this.play();
+    this.emit();
+  }
+
   command({ type, value }) {
     switch (type) {
       case 'play': void this.play(); break;
       case 'pause': this.video.pause(); this.emit(); break;
+      case 'toggle':
+        if (this.video.paused) void this.play();
+        else { this.video.pause(); this.emit(); }
+        break;
+      case 'activate-cue': {
+        const cue = this.cues.find(item => item.id === value.id);
+        if (cue) this.activateCue(cue, value.start);
+        break;
+      }
       case 'seek': this.seek(value); break;
       case 'rate': this.base = value; this.applyRate(); this.emit(); break;
       case 'volume': this.video.volume = value; this.emit(); break;

@@ -29,6 +29,12 @@ Leave the server running and open [http://127.0.0.1:8000/](http://127.0.0.1:8000
 | **Skip** | Jump to the end of the range. If a pause cue is at the landing point, stop there. |
 | **Replace section** | Play another clip in the same demo, then return to the end of the selected range in the original video. |
 
+### Group cues into parts
+
+Select **Add part** in a clip’s cue sheet and name it, for example **Intro** or **Wrap-up**. Use the plus button on the part to add a cue directly, or edit an existing cue and choose a **Part**. Select the part heading to expand or collapse its cues. Collapsed cues still run during playback and stay available on the timeline. If you remove a part, its cues move to **Ungrouped**.
+
+Use the play button beside a part to run its first cue, even when the part is collapsed. A pause cue stops at its timestamp, while a skip or replacement runs its configured action. The single-skip buttons beside Play step through cues. The outer double-skip buttons jump to the first cue of the adjacent nonempty part. Previous is on the left and Next is on the right.
+
 ### Replace part of a walkthrough
 
 Add both videos to the demo and select the full walkthrough. Add a **Replace section** cue, set the start and end times of the feature in the full walkthrough, then select the **Replacement clip**.
@@ -41,7 +47,7 @@ The alternate plays when playback reaches the range, when you select the replace
 | --- | --- |
 | `Space` | Play or pause in the presenter window |
 | `←` / `→` | Seek backward or forward 5 seconds |
-| `J` / `K` | Jump to the previous or next named jump point |
+| `J` / `K` | Jump to the previous or next cue |
 | `F` | Toggle fullscreen in the audience window |
 
 ## Save and share demos
