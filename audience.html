@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <title>Stagecue — Audience</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./audience.js"></script>
+</head>
+<body class="audience">
+  <video id="audience-video" aria-label="Product walkthrough" playsinline></video>
+  <div id="audience-status" role="status">Waiting for the presenter</div>
+  <button class="button stage-button" id="unlock" hidden><span data-icon="play"></span>Start playback</button>
+  <button class="icon-button" id="fullscreen" aria-label="Toggle fullscreen" title="Toggle fullscreen (F)"><span data-icon="fullscreen"></span></button>
+</body>
+</html>

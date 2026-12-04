@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "source": {
+    "name": "stagecue-sample.mp4",
+    "size": 1509640,
+    "duration": 40
+  },
+  "cues": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "type": "jump",
+      "start": 0
+    },
+    {
+      "id": "filters-stop",
+      "label": "Talk through the filters",
+      "type": "pause",
+      "start": 8
+    },
+    {
+      "id": "setup-speed",
+      "label": "Fast-forward routine setup",
+      "type": "speed",
+      "start": 12,
+      "end": 20,
+      "rate": 2
+    },
+    {
+      "id": "loading-skip",
+      "label": "Skip the simulated loading screen",
+      "type": "skip",
+      "start": 20,
+      "end": 26
+    },
+    {
+      "id": "results-stop",
+      "label": "Discuss the results",
+      "type": "pause",
+      "start": 26
+    },
+    {
+      "id": "wrap-up",
+      "label": "Wrap-up and questions",
+      "type": "jump",
+      "start": 34
+    }
+  ]
+}

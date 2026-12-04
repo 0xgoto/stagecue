@@ -1,0 +1,211 @@
+import { crossing, rangeAt, sorted } from './cues.js';
+
+export function loadVideo(video, file) {
+  const url = URL.createObjectURL(file);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(Error('The video took too long to open. Choose a local MP4 or WebM.')), 15000);
+    video.addEventListener('loadeddata', loaded);
+    video.addEventListener('error', failed);
+    video.preload = 'auto';
+    video.src = url;
+
+    function loaded() {
+      if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth) {
+        finish(Error('Choose a video with a supported format and a known duration.'));
+      } else finish();
+    }
+    function failed() { finish(Error('This video could not be opened. Try an MP4 (H.264) or WebM.')); }
+    function finish(error) {
+      clearTimeout(timer);
+      video.removeEventListener('loadeddata', loaded);
+      video.removeEventListener('error', failed);
+      if (error) {
+        releaseVideo(video, url);
+        reject(error);
+      } else resolve(url);
+    }
+  });
+}
+
+export function releaseVideo(video, url) {
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  if (url) URL.revokeObjectURL(url);
+}
+
+export class Playback {
+  constructor(video, notify, { cues = [], base = 1, volume = 1 } = {}) {
+    this.video = video;
+    this.notify = notify;
+    this.cues = sorted(cues);
+    this.base = base;
+    this.previous = video.currentTime;
+    this.lastReport = -Infinity;
+    this.usedPauses = new Set();
+    this.listeners = new AbortController();
+    video.volume = volume;
+    const options = { signal: this.listeners.signal };
+    for (const event of ['pause', 'playing', 'waiting', 'volumechange']) {
+      video.addEventListener(event, () => this.emit(), options);
+    }
+    video.addEventListener('timeupdate', () => this.tick(), options);
+    video.addEventListener('ended', () => this.tick(true), options);
+    video.addEventListener('seeked', () => {
+      if (video.seeking) return;
+      this.previous = this.seekTarget ?? video.currentTime;
+      this.seekTarget = undefined;
+      this.applyRate();
+      this.emit();
+    }, options);
+    video.addEventListener('error', () => {
+      this.error = 'Video playback failed. Reopen the local video.';
+      this.emit();
+    }, options);
+    const frame = () => {
+      this.tick();
+      this.frame = video.requestVideoFrameCallback(frame);
+    };
+    if (video.requestVideoFrameCallback) this.frame = video.requestVideoFrameCallback(frame);
+    this.applyRate();
+  }
+
+  get time() { return this.seekTarget ?? this.video.currentTime; }
+
+  emit() {
+    this.lastReport = performance.now();
+    const { video } = this;
+    const time = this.time;
+    const next = this.cues.find(cue =>
+      (cue.type === 'pause' && cue.start >= time && !this.usedPauses.has(cue.start)) ||
+      ((cue.type === 'skip' || cue.type === 'speed') && cue.start > time));
+    this.notify({
+      time, duration: video.duration, paused: video.paused, ended: video.ended,
+      base: this.base, rate: video.playbackRate, volume: video.volume,
+      action: this.action || rangeAt(this.cues, 'speed', time),
+      next, blocked: !!this.blocked, error: this.error || ''
+    });
+  }
+
+  applyRate(time = this.time) {
+    const rate = rangeAt(this.cues, 'speed', time)?.rate ?? this.base;
+    if (this.video.playbackRate !== rate) this.video.playbackRate = rate;
+  }
+
+  move(time) {
+    this.previous = time;
+    if (this.video.currentTime === time && !this.video.seeking) {
+      this.seekTarget = undefined;
+      return;
+    }
+    this.seekTarget = time;
+    this.video.currentTime = time;
+  }
+
+  seek(time) {
+    time = Math.min(this.video.duration, Math.max(0, time));
+    if (time < this.time) {
+      for (const used of this.usedPauses) if (used >= time) this.usedPauses.delete(used);
+    }
+    if (this.cues.some(cue => cue.type === 'pause' && cue.start === time)) this.usedPauses.add(time);
+    this.action = undefined;
+    this.move(time);
+    this.applyRate(time);
+    this.emit();
+  }
+
+  hitPause(cue) {
+    this.usedPauses.add(cue.start);
+    this.video.pause();
+    this.action = cue;
+    this.move(cue.start);
+    this.applyRate(cue.start);
+  }
+
+  advanceSkip(cue) {
+    let destination = cue.end;
+    let next = this.cues.find(item => item.type === 'pause' && item.start === destination);
+    while (!next) {
+      const adjacent = rangeAt(this.cues, 'skip', destination);
+      if (!adjacent) break;
+      destination = adjacent.end;
+      next = this.cues.find(item => item.type === 'pause' && item.start === destination);
+    }
+    if (next) {
+      this.hitPause(next);
+      return false;
+    }
+    this.action = { ...cue, end: destination };
+    this.move(destination);
+    this.applyRate(destination);
+    return destination < this.video.duration;
+  }
+
+  tick(ended = false) {
+    if (this.video.seeking || this.seekTarget !== undefined) return;
+    const { currentTime, paused } = this.video;
+    let changed = ended;
+    if (!paused || ended) {
+      const cue = crossing(this.cues, this.previous, currentTime, this.usedPauses);
+      if (cue?.type === 'pause') this.hitPause(cue);
+      else if (cue?.type === 'skip') this.advanceSkip(cue);
+      else {
+        this.previous = currentTime;
+        const previousRate = this.video.playbackRate;
+        this.applyRate();
+        changed ||= previousRate !== this.video.playbackRate;
+        if (this.action?.type === 'skip' && currentTime > this.action.end + 1) this.action = undefined;
+      }
+      changed ||= !!cue;
+    }
+    if (changed || performance.now() - this.lastReport >= 85) this.emit();
+  }
+
+  async play() {
+    if (!this.video.paused) return;
+    this.error = '';
+    this.blocked = false;
+    this.action = undefined;
+    if (this.video.ended) {
+      this.usedPauses.clear();
+      this.move(0);
+    }
+    const skip = rangeAt(this.cues, 'skip', this.time);
+    if (skip && !this.advanceSkip(skip)) {
+      this.emit();
+      return;
+    }
+    this.applyRate();
+    try {
+      await this.video.play();
+    } catch (error) {
+      if (error.name === 'AbortError' || this.listeners.signal.aborted) return;
+      this.blocked = error.name === 'NotAllowedError';
+      this.error = this.blocked ? 'Click Start playback in the video window, then use the presenter controls.' :
+        'Playback failed. Reopen the video and try again.';
+    }
+    this.emit();
+  }
+
+  command({ type, value }) {
+    switch (type) {
+      case 'play': void this.play(); break;
+      case 'pause': this.video.pause(); this.emit(); break;
+      case 'seek': this.seek(value); break;
+      case 'rate': this.base = value; this.applyRate(); this.emit(); break;
+      case 'volume': this.video.volume = value; this.emit(); break;
+      case 'cues':
+        this.cues = sorted(value);
+        if (this.action && !this.cues.some(cue => cue.id === this.action.id)) this.action = undefined;
+        this.applyRate();
+        this.emit();
+        break;
+    }
+  }
+
+  destroy() {
+    this.listeners.abort();
+    if (this.frame !== undefined) this.video.cancelVideoFrameCallback(this.frame);
+    this.video.pause();
+  }
+}

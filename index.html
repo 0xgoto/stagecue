@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f1edf5">
+  <title>Stagecue — Walkthrough player</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell masthead">
+      <a class="brand" href="./" aria-label="Stagecue home">
+        <span class="brand-mark" data-icon="logo"></span><span>Stagecue</span>
+      </a>
+      <div class="header-actions">
+        <button class="button subtle" id="import"><span data-icon="upload"></span>Import cues</button>
+        <button class="button outline" id="export" disabled><span data-icon="download"></span>Export cues</button>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="page-head">
+      <div>
+        <h1>Walkthrough player</h1>
+        <p>Rehearse your video, set your cues, and run the demo.</p>
+      </div>
+      <button class="button primary" id="present" disabled><span data-icon="screen"></span><span id="present-label">Open audience window</span><span data-icon="diagonal"></span></button>
+    </div>
+    <div id="notice" class="notice" role="status" hidden><span id="notice-copy"></span><button type="button" class="icon-button" id="dismiss" aria-label="Dismiss message"><span data-icon="x"></span></button></div>
+    <div class="workspace">
+      <section class="player panel" aria-labelledby="player-heading">
+        <header class="panel-head">
+          <div class="panel-title"><span data-icon="film"></span><h2 id="player-heading">Video preview</h2></div>
+          <button class="button small outline" id="open-video"><span data-icon="folder"></span><span id="open-label">Open video</span></button>
+        </header>
+        <div class="video-stage" id="stage">
+          <video id="preview" playsinline aria-label="Rehearsal video" hidden></video>
+          <div class="stage-placeholder" id="stage-placeholder">
+            <div class="stage-art" aria-hidden="true"><div class="preview-orbit"></div><div class="preview-glyph" data-icon="play"></div></div>
+            <div class="stage-copy">
+              <h3 id="stage-title">Open a walkthrough video</h3>
+              <p id="stage-hint">Choose a local video to start building your cue sheet.</p>
+              <button class="button stage-button" id="stage-open"><span data-icon="folder"></span><span id="stage-open-label">Choose video</span></button>
+            </div>
+          </div>
+        </div>
+        <div class="transport">
+          <div class="timeline-header"><span id="file-name">No video loaded</span><div class="time-readout"><output id="time">00:00</output><span>/</span><output id="duration">00:00</output></div></div>
+          <div class="timeline">
+            <input id="scrub" type="range" aria-label="Seek through video" min="0" max="1" step="any" value="0" disabled>
+            <div class="markers" id="markers" aria-label="Timeline cues"></div>
+          </div>
+          <div class="transport-row">
+            <div class="control-group">
+              <button class="icon-button jump-control" id="previous" type="button" aria-label="Previous jump point" title="Previous jump point (J)" disabled><span data-icon="previous"></span></button>
+              <button class="play-button icon-button" id="play" type="button" aria-label="Play" title="Play or pause (Space)" disabled><span data-icon="play"></span></button>
+              <button class="icon-button jump-control" id="next" type="button" aria-label="Next jump point" title="Next jump point (K)" disabled><span data-icon="next"></span></button>
+            </div>
+            <div class="control-group secondary-controls">
+              <button class="icon-button" id="mute" aria-label="Mute" title="Mute" disabled><span data-icon="volume"></span></button>
+              <input id="volume" type="range" aria-label="Volume" min="0" max="1" step="0.05" value="1" disabled>
+              <label class="visually-hidden" for="speed">Playback speed</label>
+              <select id="speed" title="Playback speed" disabled><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+            </div>
+          </div>
+        </div>
+        <div class="player-footer"><div class="playback-status"><span class="status-dot" id="state-dot"></span><span id="playback-caption">Load a video to rehearse</span></div><span id="next-cue" hidden></span></div>
+      </section>
+      <section class="cue-panel panel" aria-labelledby="cue-heading">
+        <header class="panel-head">
+          <div class="panel-title"><span data-icon="list"></span><h2 id="cue-heading">Cue sheet</h2><span id="cue-count" class="count">0</span></div>
+          <button class="button small ink" id="add" disabled><span data-icon="plus"></span>Add cue</button>
+        </header>
+        <div id="cue-editor" hidden></div>
+        <div id="cue-content" class="cue-content">
+          <div class="cue-empty" id="cue-empty">
+            <span class="empty-icon" data-icon="flag"></span>
+            <h3>No cues yet</h3>
+            <p>Add a jump point, pause, speed change, or skip to guide your walkthrough.</p>
+          </div>
+          <ol id="cue-list" class="cue-list"></ol>
+        </div>
+        <div class="cue-footer"><span data-icon="save"></span><span id="save-state">Saved on this device</span></div>
+      </section>
+    </div>
+    <footer class="page-footer">
+      <div class="shortcut-list"><span data-icon="keyboard"></span><span class="shortcut-item"><kbd>Space</kbd> Play / pause</span><span class="shortcut-item"><kbd>←</kbd> <kbd>→</kbd> 5-sec seek</span><span class="shortcut-item"><kbd>J</kbd> <kbd>K</kbd> Jump points</span></div>
+      <span class="local-note"><span data-icon="lock"></span>Video stays on this device</span>
+    </footer>
+    <input id="video-file" type="file" accept="video/*,.mp4,.webm,.mov,.m4v" hidden>
+    <input id="cue-file" type="file" accept="application/json,.json" hidden>
+  </main>
+</body>
+</html>
