@@ -50,9 +50,11 @@
       <section class="player panel" aria-labelledby="player-heading">
         <header class="panel-head">
           <div class="panel-title"><span data-icon="film"></span><h2 id="player-heading">Video preview</h2></div>
+          <button class="button small outline" id="focus-audience" type="button" hidden><span data-icon="diagonal"></span>Focus audience window</button>
         </header>
         <div class="video-stage" id="stage">
           <video id="preview" playsinline aria-label="Rehearsal video" hidden></video>
+          <canvas id="audience-preview" width="640" height="360" role="img" aria-label="Live audience video preview" hidden></canvas>
           <div class="stage-placeholder" id="stage-placeholder">
             <div class="stage-art" aria-hidden="true"><div class="preview-orbit"></div><div class="preview-glyph" data-icon="play"></div></div>
             <div class="stage-copy">

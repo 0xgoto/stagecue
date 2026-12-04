@@ -1,13 +1,15 @@
-import { cuesInRange, decodeDemo, decodeSheet, encodeDemo, encodeFlows, isRange, maxPartName, navigationTargets, parseTime, rangeAt, rates, replacementError, replacementRange, sorted, timecode, types, validateCue } from './cues.js';
+import { cuesInDisplayOrder, cuesInRange, decodeDemo, decodeSheet, encodeDemo, encodeFlows, isRange, maxPartName, navigationTargets, parseTime, rangeAt, rates, replacementError, replacementRange, sequenceNavigationTargets, sorted, timecode, types, validateCue } from './cues.js';
 import { icon, mountIcons } from './icons.js';
 import { availableDemoName, decodeLibrary, hasDemoName, maxDemoName } from './library.js';
-import { Playback, loadVideo, releaseVideo } from './player.js';
+import { Playback, loadVideo, mediaTime, releaseVideo } from './player.js';
 
 const $ = selector => document.querySelector(selector);
 const storageKey = 'stagecue.library.v1';
 const legacyKey = 'stagecue.sheet.v1';
 const emptySheet = () => ({ version: 1, source: null, cues: [] });
 const preview = $('#preview');
+const audiencePreview = $('#audience-preview');
+const audiencePreviewContext = audiencePreview.getContext('2d', { alpha: false });
 const scrub = $('#scrub');
 const editor = $('#cue-editor');
 const cueList = $('#cue-list');
@@ -204,9 +206,13 @@ function nameFlow(duplicate) {
 
 function renderStage() {
   const remote = !!audience;
+  const showingAudience = !!audience?.hasPreview;
   preview.hidden = !playback || remote;
+  audiencePreview.hidden = !showingAudience;
+  $('#player-heading').textContent = remote ? 'Audience preview' : 'Video preview';
+  $('#focus-audience').hidden = !remote;
   $('#stage').classList.toggle('live-stage', remote);
-  $('#stage-placeholder').hidden = !!playback && !remote;
+  $('#stage-placeholder').hidden = showingAudience || (!!playback && !remote);
   $('#stage-open').hidden = busy && !remote;
   $('#stage-open-label').textContent = remote ? 'Focus audience window' : 'Choose video';
   $('#stage-open [data-icon]').innerHTML = icon(remote ? 'screen' : 'folder');
@@ -225,7 +231,7 @@ function renderStage() {
   demoList.disabled = busy || remote;
   renderFlowPicker();
   for (const id of ['#new-demo', '#rename-demo', '#delete-demo']) $(id).disabled = busy || remote;
-  $('#stage').classList.toggle('has-video', !!playback && !remote);
+  $('#stage').classList.toggle('has-video', showingAudience || (!!playback && !remote));
   const canSeek = !busy && !sequenceRun && !!(playback || audience?.ready);
   document.querySelectorAll('.cue-seek, .timeline-marker, .capture').forEach(button => { button.disabled = !canSeek; });
   renderPlaylist();
@@ -237,7 +243,8 @@ function renderPlayback() {
   const ready = !busy && !!(playback || audience?.ready);
   controls.forEach(el => { el.disabled = !ready; });
   $('#play').disabled ||= !!sequenceRun?.completed;
-  navigation = navigationTargets(cuesInRange(playbackCues(), playbackRange()), sheet.parts ?? [], state.time, cueAnchorId);
+  navigation = sequenceRun ? sequenceNavigationTargets(currentSequences(), sequenceRun, state.time) :
+    navigationTargets(cuesInRange(playbackCues(), playbackRange()), sheet.parts ?? [], state.time, cueAnchorId, sheet.cueOrder);
   for (const [key, button] of Object.entries(navigationButtons)) button.disabled = !ready || !navigation[key];
   const play = $('#play');
   play.setAttribute('aria-label', state.paused ? 'Play' : 'Pause');
@@ -558,9 +565,7 @@ async function openVideos(selected, targetId) {
         if (existing) {
           existing.file ??= candidate;
         } else if (!clips.some(clip => sameSource(clip.sheet.source, source))) {
-          const newSheet = decodeSheet({
-            ...emptySheet(), source, cues: clips.length ? [] : sheet.cues, parts: clips.length ? undefined : sheet.parts
-          });
+          const newSheet = decodeSheet(clips.length ? { ...emptySheet(), source } : { ...sheet, source });
           const id = newId();
           clips.push({ id, sheet: newSheet, file: candidate });
           for (const flow of flows ?? []) {
@@ -592,12 +597,46 @@ function closeAudience(message, closeWindow = true) {
   audience = undefined;
   clearTimeout(active.timeout);
   clearInterval(active.monitor);
+  clearInterval(active.previewTimer);
   active.port?.close();
   if (closeWindow && !active.window.closed) active.window.close();
   state = { ...state, paused: true, blocked: false, error: '', action: undefined };
   lastError = '';
   void restorePreview(state.time);
   if (message) notice(message);
+}
+
+function paintAudiencePreview(active) {
+  if (audience !== active || !audiencePreviewContext) return;
+  try {
+    const video = active.window.document.querySelector('video[data-active]');
+    if (!video || video.seeking || video.readyState < 2 || !video.videoWidth || !video.videoHeight ||
+        (video === active.previewSource && video.currentTime === active.previewTime)) return;
+    const { width, height } = audiencePreview;
+    const scale = Math.min(width / video.videoWidth, height / video.videoHeight);
+    const w = video.videoWidth * scale;
+    const h = video.videoHeight * scale;
+    const x = (width - w) / 2;
+    const y = (height - h) / 2;
+    audiencePreviewContext.drawImage(video, x, y, w, h);
+    audiencePreviewContext.fillStyle = '#08070b';
+    if (x > 0) {
+      audiencePreviewContext.fillRect(0, 0, x, height);
+      audiencePreviewContext.fillRect(x + w, 0, x, height);
+    }
+    if (y > 0) {
+      audiencePreviewContext.fillRect(0, 0, width, y);
+      audiencePreviewContext.fillRect(0, y + h, width, y);
+    }
+    active.previewSource = video;
+    active.previewTime = video.currentTime;
+    if (!active.hasPreview) {
+      active.hasPreview = true;
+      renderStage();
+    }
+  } catch {
+    // Keep the last visible frame if the audience window is closing or temporarily unavailable.
+  }
 }
 
 function openAudience() {
@@ -614,7 +653,7 @@ function openAudience() {
     notice('Chrome blocked the audience window. Allow pop-ups for this site and try again.');
     return;
   }
-  const time = playback.time;
+  const time = mediaTime(playback.time, { duration: state.duration, ...playbackRange(), fallback: state.time });
   clearPreview();
   state = { ...state, paused: true, time, error: '', action: undefined };
   audience = { window: popup, session, time, ready: false, loadId: 0 };
@@ -639,6 +678,8 @@ window.addEventListener('message', event => {
       clearTimeout(active.timeout);
       send('cues', playbackCues());
       renderStage();
+      paintAudiencePreview(active);
+      active.previewTimer ??= setInterval(() => paintAudiencePreview(active), 67);
       primeAudience();
     } else if (data.type === 'state') acceptState(data.value);
     else if (data.type === 'ended') advanceClip();
@@ -652,6 +693,7 @@ window.addEventListener('message', event => {
 });
 
 function loadAudienceClip(active, time, autoplay, returning = false) {
+  time = mediaTime(time, { duration: currentClip()?.sheet.source.duration, ...playbackRange() });
   active.ready = false;
   active.preparation = undefined;
   const loadId = ++active.loadId;
@@ -690,10 +732,11 @@ function renderSequences() {
   const sequences = currentSequences();
   $('#sequence-empty').hidden = sequences.length > 0;
   $('#add-sequence').disabled = !clips.length || busy || !!audience;
-  for (const cue of sequences) {
+  for (const [index, cue] of sequences.entries()) {
     const row = document.createElement('li');
     row.className = 'clip-row sequence-row';
     row.dataset.active = sequenceRun?.cue.id === cue.id;
+    row.dataset.orderId = cue.id;
     const label = document.createElement('div');
     label.className = 'clip-name';
     const name = document.createElement('strong');
@@ -722,12 +765,19 @@ function renderSequences() {
       stop.disabled = busy || !!(audience && !audience.ready);
       row.append(stop);
     }
-    row.append(edit, remove);
+    const order = orderButtons('sequence ' + cue.label, index, sequences.length, offset => {
+      const adjacent = sequences[index + offset];
+      [sequences[index], sequences[index + offset]] = [adjacent, cue];
+      persist();
+      renderSequences();
+      focusOrderButton(list, cue.id, offset);
+    });
+    row.append(...order, edit, remove);
     list.append(row);
   }
 }
 
-function startSequence(cue) {
+function startSequence(cue, autoplay = true) {
   if (busy || (audience && !audience.ready)) return;
   const missing = cue.segments.map(segment => clips.find(clip => clip.id === segment.clipId))
     .find(clip => clip && !clip.file);
@@ -736,13 +786,13 @@ function startSequence(cue) {
     return;
   }
   sequenceRun = { cue, index: 0, sourceId: sequenceRun?.sourceId ?? replacement?.sourceId ?? activeId };
-  playSequenceSegment();
+  playSequenceSegment(autoplay);
 }
 
-function playSequenceSegment() {
+function playSequenceSegment(autoplay = true) {
   const segment = playbackRange();
   const clip = clips.find(item => item.id === segment.clipId);
-  selectClip(clip, { time: segment.start, returning: true, sequencing: true });
+  selectClip(clip, { time: segment.start, returning: autoplay, sequencing: true });
 }
 
 function addSequenceSegment() {
@@ -943,6 +993,12 @@ function goToCue(cue, start = false) {
   else send('activate-cue', { id: cue.id, start });
 }
 
+function navigate(key) {
+  if (navigationButtons[key].disabled) return;
+  if (sequenceRun) startSequence(navigation[key], !state.paused);
+  else goToCue(navigation[key]);
+}
+
 function syncCueControls() {
   const blocked = busy || (audience && !audience.ready);
   $('#add').disabled = !file || blocked || !!editorId;
@@ -968,7 +1024,7 @@ function renderPart(part, index) {
   const list = document.createElement('ol');
   list.id = 'part-cues-' + index;
   list.className = 'part-cues';
-  const partCues = sheet.cues.filter(cue => cue.partId === part.id);
+  const partCues = cuesInDisplayOrder(sheet.cues, sheet.cueOrder).filter(cue => cue.partId === part.id);
   const count = partCues.length;
   const toggle = document.createElement('button');
   toggle.type = 'button';
@@ -1017,6 +1073,13 @@ function renderCues() {
   $('#cue-empty').hidden = !!sheet.cues.length || !!parts.length || !!editorId;
   $('#cue-count').textContent = sheet.cues.length;
   const canSeek = !busy && !sequenceRun && !!(playback || audience?.ready);
+  const display = cuesInDisplayOrder(sheet.cues, sheet.cueOrder);
+  const peersByPart = new Map();
+  for (const cue of display) {
+    if (!peersByPart.has(cue.partId)) peersByPart.set(cue.partId, []);
+    peersByPart.get(cue.partId).push(cue);
+  }
+  const markerById = new Map();
   const partLists = new Map(parts.map((part, index) => [part.id, renderPart(part, index)]));
   if (parts.length && sheet.cues.some(cue => !cue.partId)) {
     const divider = document.createElement('li');
@@ -1024,10 +1087,11 @@ function renderCues() {
     divider.append(partHeading('Ungrouped'));
     cueList.append(divider);
   }
-  for (const cue of sheet.cues) {
+  for (const cue of display) {
     const row = document.createElement('li');
     row.className = 'cue-row';
     row.dataset.type = cue.type;
+    row.dataset.orderId = cue.id;
     const seek = document.createElement('button');
     seek.type = 'button';
     seek.className = 'cue-seek';
@@ -1048,7 +1112,19 @@ function renderCues() {
       updateCues(sheet.cues.filter(item => item.id !== cue.id));
       (cueList.querySelector('.part-cues:not([hidden]) .cue-seek:enabled, :scope > .cue-row .cue-seek:enabled') || $('#add')).focus();
     });
-    row.append(seek, edit, remove);
+    const peers = peersByPart.get(cue.partId);
+    const order = orderButtons('cue ' + cue.label, peers.indexOf(cue), peers.length, offset => {
+      const adjacent = peers[peers.indexOf(cue) + offset];
+      const orderedIds = display.map(item => item.id);
+      const from = display.indexOf(cue);
+      const to = display.indexOf(adjacent);
+      [orderedIds[from], orderedIds[to]] = [adjacent.id, cue.id];
+      sheet.cueOrder = orderedIds;
+      persist();
+      renderCues();
+      focusOrderButton(cueList, cue.id, offset);
+    });
+    row.append(seek, ...order, edit, remove);
     (partLists.get(cue.partId) ?? cueList).append(row);
     if (sheet.source?.duration) {
       const marker = document.createElement('button');
@@ -1061,9 +1137,10 @@ function renderCues() {
       marker.title = seek.title;
       marker.setAttribute('aria-label', seek.title);
       marker.addEventListener('click', () => goToCue(cue));
-      markers.append(marker);
+      markerById.set(cue.id, marker);
     }
   }
+  if (markerById.size) markers.append(...sheet.cues.map(cue => markerById.get(cue.id)));
   syncCueControls();
 }
 
@@ -1078,8 +1155,29 @@ function createControl(symbol, label, click) {
   return button;
 }
 
+function orderButtons(label, index, length, move) {
+  return [-1, 1].map(offset => {
+    const earlier = offset === -1;
+    const button = createControl(earlier ? 'up' : 'down',
+      'Move ' + label + (earlier ? ' earlier' : ' later'), () => move(offset));
+    button.dataset.orderDirection = offset;
+    button.disabled = index + offset < 0 || index + offset >= length;
+    return button;
+  });
+}
+
+function focusOrderButton(list, id, offset) {
+  const row = list.querySelector('[data-order-id="' + CSS.escape(id) + '"]');
+  (row?.querySelector('[data-order-direction="' + offset + '"]:enabled') ??
+    row?.querySelector('[data-order-direction]:enabled'))?.focus();
+}
+
 function updateCues(cues) {
   sheet.cues = sorted(cues);
+  if (sheet.cueOrder) {
+    if (cues.length) sheet.cueOrder = cuesInDisplayOrder(sheet.cues, sheet.cueOrder).map(cue => cue.id);
+    else delete sheet.cueOrder;
+  }
   send('cues', playbackCues());
   persist();
   renderCues();
@@ -1321,6 +1419,7 @@ $('#cancel-sequence').addEventListener('click', () => sequenceDialog.close());
 sequenceDialog.querySelector('form').addEventListener('submit', saveSequence);
 $('#open-video').addEventListener('click', () => chooseFiles());
 $('#stage-open').addEventListener('click', () => audience ? audience.window.focus() : chooseFiles(currentClip()));
+$('#focus-audience').addEventListener('click', () => audience?.window.focus());
 videoInput.addEventListener('change', () => {
   void openVideos([...videoInput.files], reconnectId);
   videoInput.value = '';
@@ -1338,7 +1437,7 @@ function toggle() {
 }
 $('#play').addEventListener('click', toggle);
 for (const [key, button] of Object.entries(navigationButtons)) {
-  button.addEventListener('click', () => goToCue(navigation[key]));
+  button.addEventListener('click', () => navigate(key));
 }
 $('#speed').addEventListener('change', event => send('rate', Number(event.target.value)));
 $('#volume').addEventListener('input', event => send('volume', Number(event.target.value)));
@@ -1362,21 +1461,22 @@ document.addEventListener('keydown', event => {
   if (demoDialog.open || partDialog.open || sequenceDialog.open) return;
   if (event.key === 'Escape' && editorId) { closeEditor(); return; }
   if (event.defaultPrevented || event.target.closest('input, select, textarea, [contenteditable]') ||
-      event.ctrlKey || event.metaKey || event.altKey || $('#play').disabled) return;
+      event.ctrlKey || event.metaKey || event.altKey || busy || !(playback || audience?.ready)) return;
   switch (event.key.toLowerCase()) {
     case ' ':
-      if (event.target.closest('button, a')) return;
+      if ($('#play').disabled || event.target.closest('button, a')) return;
       if (!event.repeat) toggle();
       break;
     case 'arrowleft': seekTimeline(state.time - 5); break;
     case 'arrowright': seekTimeline(state.time + 5); break;
-    case 'j': goToCue(navigation.previousCue); break;
-    case 'k': goToCue(navigation.nextCue); break;
+    case 'j': navigate('previousCue'); break;
+    case 'k': navigate('nextCue'); break;
     default: return;
   }
   event.preventDefault();
 });
 window.addEventListener('pagehide', () => {
+  clearInterval(audience?.previewTimer);
   audience?.window.close();
   audience?.port?.close();
   clearPreview();

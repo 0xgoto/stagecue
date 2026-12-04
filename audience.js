@@ -1,4 +1,4 @@
-import { Playback, loadVideo, releaseVideo } from './player.js';
+import { Playback, hasMediaDuration, loadVideo, mediaTime, releaseVideo } from './player.js';
 import { mountIcons } from './icons.js';
 
 mountIcons();
@@ -18,21 +18,29 @@ function send(type, value, id) {
 }
 
 function seekFrame(video, position, signal) {
-  const time = Math.min(position, video.duration);
-  if (!video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - time) < 0.001) return Promise.resolve();
+  if (signal.aborted) return Promise.reject(signal.reason);
+  if (hasMediaDuration(video) && !video.seeking && video.readyState >= 2 &&
+      Math.abs(video.currentTime - mediaTime(position, { duration: video.duration })) < 0.001)
+    return Promise.resolve();
   return new Promise((resolve, reject) => {
-    const events = ['seeked', 'loadeddata', 'canplay'];
+    let positioned = false;
+    const events = ['loadedmetadata', 'durationchange', 'seeked', 'loadeddata', 'canplay'];
     const timer = setTimeout(() => finish(Error('The video frame took too long to prepare.')), 12000);
     for (const event of events) video.addEventListener(event, check);
     video.addEventListener('error', fail);
     signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) abort();
-    else {
-      video.currentTime = time;
-      check();
-    }
+    check();
 
     function check() {
+      if (!hasMediaDuration(video)) return;
+      if (!positioned) {
+        positioned = true;
+        const time = mediaTime(position, { duration: video.duration });
+        if (video.currentTime !== time) {
+          try { video.currentTime = time; }
+          catch (error) { finish(error); return; }
+        }
+      }
       if (!video.seeking && video.readyState >= 2) finish();
     }
     function fail() { finish(Error('The video could not seek to the selected time.')); }
@@ -50,14 +58,15 @@ function seekFrame(video, position, signal) {
 
 function prepare(slot, { file, clipId, time }) {
   const key = JSON.stringify([clipId, time]);
-  if (slot.task?.key === key) return slot.task;
+  if (slot.task?.key === key && (!slot.task.ready || (hasMediaDuration(slot.video) && !slot.video.error)))
+    return slot.task;
   slot.task?.abort.abort();
   const abort = new AbortController();
   const { signal } = abort;
   const task = { key, abort, ready: false };
   slot.task = task;
   task.result = (async () => {
-    if (slot.clipId !== clipId) {
+    if (slot.clipId !== clipId || !hasMediaDuration(slot.video) || slot.video.error) {
       if (slot.url) releaseVideo(slot.video, slot.url);
       slot.url = undefined;
       slot.clipId = undefined;
@@ -93,13 +102,14 @@ async function receive({ data }) {
 
   const started = performance.now();
   const { loadId: id, value } = data;
-  const { clipId, time, cues, base, volume, autoplay, returning, range } = value;
+  const { clipId, cues, base, volume, autoplay, returning, range } = value;
+  const time = mediaTime(value.time, range);
   loadId = id;
   controller?.destroy();
   controller = undefined;
   unlock.hidden = true;
   const incoming = slots.find(slot => slot !== active);
-  const task = prepare(incoming, value);
+  const task = prepare(incoming, { ...value, time });
   const preloaded = task.ready;
   try {
     await task.result;

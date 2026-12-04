@@ -22,21 +22,55 @@ export function timecode(seconds, precise = false) {
 }
 
 export const sorted = cues => [...cues].sort((a, b) => a.start - b.start);
+export function cuesInDisplayOrder(cues, order) {
+  if (!order?.length) return cues;
+  const remaining = new Map(cues.map(cue => [cue.id, cue]));
+  const arranged = [];
+  for (const id of order) {
+    const cue = remaining.get(id);
+    if (!cue) continue;
+    arranged.push(cue);
+    remaining.delete(id);
+  }
+  return [...arranged, ...remaining.values()];
+}
+
 export const rangeAt = (cues, type, time) => cues.find(cue =>
   cue.type === type && cue.start <= time && time < cue.end);
 
-export function navigationTargets(cues, parts, time, anchorId) {
+export function navigationTargets(cues, parts, time, anchorId, order) {
   const tolerance = 0.001;
-  const anchor = cues.findIndex(cue => cue.id === anchorId && Math.abs(cue.start - time) <= tolerance);
+  const displayed = cuesInDisplayOrder(cues, order);
+  const ordered = parts.length ? [
+    ...parts.flatMap(part => displayed.filter(cue => cue.partId === part.id)),
+    ...displayed.filter(cue => !cue.partId)
+  ] : displayed;
+  const latest = cues.findLast(cue => cue.start <= time + tolerance);
+  const selected = anchorId && cues.find(cue => cue.id === anchorId && cue.start === latest?.start);
+  const current = selected || latest;
+  const index = ordered.indexOf(current);
+  const currentPartId = current?.partId;
   const partStarts = sorted(parts.map(part => cues.find(cue => cue.partId === part.id)).filter(Boolean));
-  const anchoredPart = anchor < 0 ? -1 : partStarts.findIndex(cue => cue.partId === cues[anchor].partId);
-  const currentPart = anchoredPart >= 0 ? anchoredPart :
-    partStarts.findLastIndex(cue => cue.start <= time + tolerance);
+  const anchoredPart = currentPartId ? partStarts.findIndex(cue => cue.partId === currentPartId) : -1;
+  const currentPart = anchoredPart >= 0 ? anchoredPart : partStarts.findLastIndex(cue => cue.start <= time + tolerance);
+  const firstDisplayedIn = cue => cue && displayed.find(item => item.partId === cue.partId);
   return {
-    previousCue: anchor >= 0 ? cues[anchor - 1] : cues.findLast(cue => cue.start < time - tolerance),
-    nextCue: anchor >= 0 ? cues[anchor + 1] : cues.find(cue => cue.start > time + tolerance),
-    previousPart: partStarts[currentPart - 1],
-    nextPart: partStarts[currentPart + 1]
+    previousCue: current && time - current.start >= 2 ? current : ordered[index - 1],
+    nextCue: ordered[index + 1],
+    previousPart: firstDisplayedIn(partStarts[currentPart - 1]),
+    nextPart: firstDisplayedIn(partStarts[currentPart + 1])
+  };
+}
+
+export function sequenceNavigationTargets(sequences, run, time) {
+  const index = sequences.findIndex(cue => cue.id === run.cue.id);
+  if (index < 0) return {};
+  const elapsed = run.cue.segments.slice(0, run.index)
+    .reduce((total, segment) => total + segment.end - segment.start, 0) +
+    Math.max(0, time - run.cue.segments[run.index].start);
+  return {
+    previousCue: elapsed >= 2 ? sequences[index] : sequences[index - 1],
+    nextCue: sequences[index + 1]
   };
 }
 
@@ -136,6 +170,11 @@ export function decodeSheet(value) {
   }
   const sheet = { version: 1, source: source && { name: source.name, size: source.size, duration: source.duration }, cues: sorted(cues) };
   if (parts.length) sheet.parts = parts;
+  if (value.cueOrder !== undefined) {
+    if (!Array.isArray(value.cueOrder) || value.cueOrder.some(id => typeof id !== 'string'))
+      throw Error('The cue sheet has an invalid display order.');
+    if (value.cueOrder.length && cues.length) sheet.cueOrder = cuesInDisplayOrder(sheet.cues, value.cueOrder).map(cue => cue.id);
+  }
   return sheet;
 }
 
@@ -155,7 +194,7 @@ function decodeTracks(rawClips, activeId) {
   const clips = rawClips.map(clip => {
     if (!clip || typeof clip.id !== 'string' || !clip.id || ids.has(clip.id))
       throw Error('Each demo clip must have a unique ID.');
-    const sheet = decodeSheet({ version: 1, source: clip.source, cues: clip.cues, parts: clip.parts });
+    const sheet = decodeSheet({ version: 1, source: clip.source, cues: clip.cues, parts: clip.parts, cueOrder: clip.cueOrder });
     if (!sheet.source) throw Error('Each demo clip needs video details.');
     if (clip.included !== undefined && typeof clip.included !== 'boolean') throw Error('Invalid playlist setting.');
     ids.add(clip.id);
@@ -234,8 +273,8 @@ export function encodeFlows(flows, activeFlowId, clips) {
     flows: flows.map(({ id, name, activeId, clips, sequences }) => ({
       id, name, activeId,
       ...(sequences?.length && { sequences }),
-      clips: clips.map(({ id, sheet: { cues, parts }, included }) => ({
-        id, cues, ...(parts?.length && { parts }), ...(included === false && { included })
+      clips: clips.map(({ id, sheet: { cues, parts, cueOrder }, included }) => ({
+        id, cues, ...(parts?.length && { parts }), ...(cueOrder?.length && { cueOrder }), ...(included === false && { included })
       }))
     }))
   };
@@ -245,8 +284,9 @@ export function encodeDemo(clips, activeId, sheet) {
   if (clips.length < 2) return sheet;
   return {
     version: 2, activeId,
-    clips: clips.map(({ id, sheet: { source, cues, parts } }) =>
-      parts?.length ? { id, source, cues, parts } : { id, source, cues })
+    clips: clips.map(({ id, sheet: { source, cues, parts, cueOrder } }) => ({
+      id, source, cues, ...(parts?.length && { parts }), ...(cueOrder?.length && { cueOrder })
+    }))
   };
 }
 

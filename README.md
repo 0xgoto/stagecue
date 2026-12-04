@@ -19,7 +19,7 @@ Leave the server running and open [http://127.0.0.1:8000/](http://127.0.0.1:8000
 1. Arrange the clips with the up and down arrows in **Demo clips**. Select a clip, then choose **Add cue** to set an action for that clip. Enter a time such as `02:15` or use the clock button to capture the current playhead.
 2. Rehearse in **Video preview**. The cue sheet and timeline let you jump directly to a cue. The player shows the next automatic cue and any cue currently in effect.
 3. Select **Open audience window**. It opens paused at your current position. Move it to a second display or share that window in your meeting app.
-4. Start and control playback in the presenter window. Playback advances through the clips in order. You can also select a different clip during the demo. If Chrome asks for a click in the audience window, select **Start playback** there. Press **F** in that window to toggle fullscreen.
+4. Start and control playback in the presenter window. The silent **Audience preview** shows the shared window’s video while audio plays in the audience window. Playback advances through the clips in order. You can also select a different clip during the demo. If Chrome asks for a click in the audience window, select **Start playback** there. Press **F** in that window to toggle fullscreen.
 
 | Cue | Playback behavior |
 | --- | --- |
@@ -34,6 +34,8 @@ Leave the server running and open [http://127.0.0.1:8000/](http://127.0.0.1:8000
 Select **Add part** in a clip’s cue sheet and name it, for example **Intro** or **Wrap-up**. Use the plus button on the part to add a cue directly, or edit an existing cue and choose a **Part**. Select the part heading to expand or collapse its cues. Collapsed cues still run during playback and stay available on the timeline. If you remove a part, its cues move to **Ungrouped**.
 
 Use the play button beside a part to run its first cue, even when the part is collapsed. A pause cue stops at its timestamp, while a skip or replacement runs its configured action. The single-skip buttons beside Play step through cues. The outer double-skip buttons jump to the first cue of the adjacent nonempty part. Previous is on the left and Next is on the right.
+
+Use the arrows beside a clip cue to move it up or down within its part or the Ungrouped list. The Cue buttons and J/K follow the cue sheet order. Use Previous in the first two seconds of a cue to jump to the preceding cue. After two seconds, Previous restarts the current cue. Automatic actions still fire at their timestamps during continuous playback.
 
 ### Replace part of a walkthrough
 
@@ -50,6 +52,8 @@ Use **Duplicate flow** to create an independent cue sheet and playlist for anoth
 ### Play a sequence from multiple clips
 
 Select **Add sequence** under **Sequence cues**. Give it a label and add segments, choosing the clip and in/out times for each one. Order the segments with the arrow buttons, then play the sequence from its row. Stagecue plays those ranges in order and stops after the last segment. The sequence belongs to the selected flow. Clip cues apply during ordinary clip playback.
+
+Use the arrows on a sequence row to move it up or down in the selected flow. During a sequence, the Cue buttons and J/K step through that order. Previous moves to the preceding sequence during the first two seconds and restarts the current sequence after that. Stagecue saves the order with the demo.
 
 To try this, import [the Northstar demo](examples/stagecue-flow-demo.stagecue.json). Stagecue connects the bundled [main walkthrough](examples/stagecue-sample.mp4) and [alternate recording](examples/stagecue-alternate.mp4) automatically. Select **Executive** or **Engineering** and play its sequence. Both use the same two videos with different ranges.
 

@@ -114,7 +114,7 @@ h1, h2, h3, p { margin: 0; }
 .count { font-size: 11px; line-height: 1.75; min-width: 20px; padding-inline: 5px; text-align: center; border-radius: 4px; background: #ede6f2; color: #514360; font-variant-numeric: tabular-nums; }
 .video-stage { position: relative; overflow: hidden; isolation: isolate; display: grid; place-items: center; width: calc(100% - 20px); margin-inline: 10px; aspect-ratio: 16 / 9; max-height: max(245px, calc(100dvh - 555px)); border-radius: 8px; background: var(--stage); color: #fff9ff; }
 .video-stage.has-video { background: #08070b; }
-.video-stage video { display: block; width: 100%; height: 100%; position: absolute; inset: 0; object-fit: contain; }
+.video-stage video, #audience-preview { display: block; width: 100%; height: 100%; position: absolute; inset: 0; object-fit: contain; }
 .stage-placeholder { width: 100%; height: 100%; display: grid; align-content: center; justify-items: center; position: relative; padding: 18px; text-align: center; }
 .stage-placeholder::before {
   content: ""; position: absolute; inset: 0; z-index: -2; pointer-events: none;

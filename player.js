@@ -1,6 +1,21 @@
 import { crossing, cuesInRange, rangeAt, sorted } from './cues.js';
 
+export function hasMediaDuration(video) {
+  return Number.isFinite(video.duration) && video.duration > 0;
+}
+
+export function mediaTime(position, { duration, start = 0, end, fallback = start } = {}) {
+  const upper = Math.min(
+    Number.isFinite(duration) && duration > 0 ? duration : Infinity,
+    Number.isFinite(end) ? end : Infinity
+  );
+  const lower = Number.isFinite(start) ? Math.max(0, start) : 0;
+  const time = Number.isFinite(position) ? position : Number.isFinite(fallback) ? fallback : lower;
+  return Math.min(Math.max(lower, time), Math.max(0, upper));
+}
+
 export function loadVideo(video, file, signal) {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   const url = URL.createObjectURL(file);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(Error('The video took too long to open. Choose a local MP4 or WebM.')), 15000);
@@ -12,7 +27,7 @@ export function loadVideo(video, file, signal) {
     if (signal?.aborted) aborted();
 
     function loaded() {
-      if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth) {
+      if (!hasMediaDuration(video) || !video.videoWidth) {
         finish(Error('Choose a video with a supported format and a known duration.'));
       } else finish();
     }
@@ -44,10 +59,13 @@ export class Playback {
     this.notify = notify;
     this.onEnd = onEnd;
     this.onReplacement = onReplacement;
-    this.range = range && { start: range.start, end: Math.min(range.end, video.duration) };
+    this.range = range && {
+      start: mediaTime(range.start, { duration: video.duration }),
+      end: mediaTime(range.end, { duration: video.duration, fallback: video.duration })
+    };
     this.cues = sorted(cuesInRange(cues, this.range));
     this.base = base;
-    this.previous = video.currentTime;
+    this.previous = this.time;
     this.lastReport = -Infinity;
     this.usedPauses = new Set();
     this.listeners = new AbortController();
@@ -60,7 +78,7 @@ export class Playback {
     video.addEventListener('ended', () => this.tick(true), options);
     video.addEventListener('seeked', () => {
       if (video.seeking) return;
-      this.previous = this.seekTarget ?? video.currentTime;
+      this.previous = this.time;
       this.seekTarget = undefined;
       this.applyRate();
       this.emit();
@@ -77,7 +95,11 @@ export class Playback {
     this.applyRate();
   }
 
-  get time() { return this.seekTarget ?? this.video.currentTime; }
+  get time() {
+    return mediaTime(this.seekTarget ?? this.video.currentTime, {
+      duration: this.video.duration, ...this.range, fallback: this.previous ?? this.range?.start
+    });
+  }
 
   emit() {
     this.lastReport = performance.now();
@@ -87,7 +109,7 @@ export class Playback {
       (cue.type === 'pause' && cue.start >= time && !this.usedPauses.has(cue.start) && !rangeAt(this.cues, 'replace', cue.start)) ||
       ((cue.type === 'skip' || cue.type === 'speed' || cue.type === 'replace') && cue.start > time));
     this.notify({
-      time, duration: video.duration, paused: video.paused, ended: video.ended,
+      time, duration: hasMediaDuration(video) ? video.duration : 0, paused: video.paused, ended: video.ended,
       base: this.base, rate: video.playbackRate, volume: video.volume,
       action: this.action || rangeAt(this.cues, 'speed', time),
       next, blocked: !!this.blocked, error: this.error || ''
@@ -100,6 +122,7 @@ export class Playback {
   }
 
   move(time) {
+    time = mediaTime(time, { duration: this.video.duration, ...this.range, fallback: this.time });
     this.previous = time;
     if (this.video.currentTime === time && !this.video.seeking) {
       this.seekTarget = undefined;
@@ -110,7 +133,7 @@ export class Playback {
   }
 
   seek(time) {
-    time = Math.min(this.range?.end ?? this.video.duration, Math.max(this.range?.start ?? 0, time));
+    time = mediaTime(time, { duration: this.video.duration, ...this.range, fallback: this.time });
     if (time < this.range?.end) this.finishedRange = false;
     if (time < this.time) {
       for (const used of this.usedPauses) if (used >= time) this.usedPauses.delete(used);
@@ -193,6 +216,7 @@ export class Playback {
   tick(ended = false) {
     if (this.video.seeking || this.seekTarget !== undefined) return;
     const { currentTime, paused } = this.video;
+    if (!Number.isFinite(currentTime)) return;
     let changed = ended;
     if (!paused || ended) {
       const cue = crossing(this.cues, this.previous, currentTime, this.usedPauses);
