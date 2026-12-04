@@ -9,7 +9,8 @@
   <script type="module" src="./audience.js"></script>
 </head>
 <body class="audience">
-  <video id="audience-video" aria-label="Product walkthrough" playsinline></video>
+  <video id="audience-video" aria-label="Product walkthrough" aria-hidden="true" playsinline></video>
+  <video aria-label="Product walkthrough" aria-hidden="true" playsinline></video>
   <div id="audience-status" role="status">Waiting for the presenter</div>
   <button class="button stage-button" id="unlock" hidden><span data-icon="play"></span>Start playback</button>
   <button class="icon-button" id="fullscreen" aria-label="Toggle fullscreen" title="Toggle fullscreen (F)"><span data-icon="fullscreen"></span></button>

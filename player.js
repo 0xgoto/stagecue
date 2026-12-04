@@ -1,13 +1,15 @@
-import { crossing, rangeAt, sorted } from './cues.js';
+import { crossing, cuesInRange, rangeAt, sorted } from './cues.js';
 
-export function loadVideo(video, file) {
+export function loadVideo(video, file, signal) {
   const url = URL.createObjectURL(file);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(Error('The video took too long to open. Choose a local MP4 or WebM.')), 15000);
     video.addEventListener('loadeddata', loaded);
     video.addEventListener('error', failed);
+    signal?.addEventListener('abort', aborted, { once: true });
     video.preload = 'auto';
     video.src = url;
+    if (signal?.aborted) aborted();
 
     function loaded() {
       if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth) {
@@ -15,10 +17,12 @@ export function loadVideo(video, file) {
       } else finish();
     }
     function failed() { finish(Error('This video could not be opened. Try an MP4 (H.264) or WebM.')); }
+    function aborted() { finish(signal.reason); }
     function finish(error) {
       clearTimeout(timer);
       video.removeEventListener('loadeddata', loaded);
       video.removeEventListener('error', failed);
+      signal?.removeEventListener('abort', aborted);
       if (error) {
         releaseVideo(video, url);
         reject(error);
@@ -35,12 +39,13 @@ export function releaseVideo(video, url) {
 }
 
 export class Playback {
-  constructor(video, notify, { cues = [], base = 1, volume = 1, onEnd, onReplacement } = {}) {
+  constructor(video, notify, { cues = [], base = 1, volume = 1, onEnd, onReplacement, range } = {}) {
     this.video = video;
     this.notify = notify;
     this.onEnd = onEnd;
     this.onReplacement = onReplacement;
-    this.cues = sorted(cues);
+    this.range = range && { start: range.start, end: Math.min(range.end, video.duration) };
+    this.cues = sorted(cuesInRange(cues, this.range));
     this.base = base;
     this.previous = video.currentTime;
     this.lastReport = -Infinity;
@@ -105,7 +110,8 @@ export class Playback {
   }
 
   seek(time) {
-    time = Math.min(this.video.duration, Math.max(0, time));
+    time = Math.min(this.range?.end ?? this.video.duration, Math.max(this.range?.start ?? 0, time));
+    if (time < this.range?.end) this.finishedRange = false;
     if (time < this.time) {
       for (const used of this.usedPauses) if (used >= time) this.usedPauses.delete(used);
     }
@@ -138,6 +144,8 @@ export class Playback {
     if (pause && !rangeAt(this.cues, 'replace', time)) {
       this.hitPause(pause);
       this.emit();
+    } else if (this.range && time >= this.range.end) {
+      this.finishRange();
     } else if (time >= this.video.duration) {
       this.onEnd?.();
     } else {
@@ -163,11 +171,23 @@ export class Playback {
     this.action = { ...cue, end: destination };
     this.move(destination);
     this.applyRate(destination);
+    if (this.range && destination >= this.range.end) {
+      this.finishRange();
+      return false;
+    }
     if (destination >= this.video.duration) {
       this.video.pause();
       this.onEnd?.();
     }
     return destination < this.video.duration;
+  }
+
+  finishRange() {
+    if (this.finishedRange) return;
+    this.finishedRange = true;
+    this.video.pause();
+    this.emit();
+    this.onEnd?.();
   }
 
   tick(ended = false) {
@@ -183,6 +203,10 @@ export class Playback {
         return;
       }
       else {
+        if (this.range && currentTime >= this.range.end) {
+          this.finishRange();
+          return;
+        }
         this.previous = currentTime;
         const previousRate = this.video.playbackRate;
         this.applyRate();
@@ -198,6 +222,10 @@ export class Playback {
 
   async play() {
     if (!this.video.paused) return;
+    if (this.range && this.time >= this.range.end) {
+      this.finishRange();
+      return;
+    }
     this.error = '';
     this.blocked = false;
     this.action = undefined;
@@ -262,7 +290,7 @@ export class Playback {
       case 'rate': this.base = value; this.applyRate(); this.emit(); break;
       case 'volume': this.video.volume = value; this.emit(); break;
       case 'cues':
-        this.cues = sorted(value);
+        this.cues = sorted(cuesInRange(value, this.range));
         if (this.action && !this.cues.some(cue => cue.id === this.action.id)) this.action = undefined;
         this.applyRate();
         this.emit();

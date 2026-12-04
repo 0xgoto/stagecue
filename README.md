@@ -41,6 +41,18 @@ Add both videos to the demo and select the full walkthrough. Add a **Replace sec
 
 The alternate plays when playback reaches the range, when you select the replacement cue, or when you select a jump point inside that range. When the alternate ends, playback returns to the **End** timestamp in the full walkthrough. Clips linked as replacements are skipped in the normal playlist order. You can still select one directly to preview it.
 
+Use **Replacement in** and **Replacement out** to play an excerpt from a longer alternate file. These times refer to the alternate clip. Leave either field blank to use the corresponding beginning or end. During a presentation, Stagecue prepares the next planned replacement or clip while the current clip plays. It holds the outgoing frame until the incoming frame is ready.
+
+### Run different flows from the same clips
+
+Use **Duplicate flow** to create an independent cue sheet and playlist for another audience. Switch using **Flow** before opening the audience window. Each flow has its own cues, parts and clip order. The playlist button on a clip includes or omits that clip for the selected flow. You can still preview omitted clips and use them in replacement cues.
+
+### Play a sequence from multiple clips
+
+Select **Add sequence** under **Sequence cues**. Give it a label and add segments, choosing the clip and in/out times for each one. Order the segments with the arrow buttons, then play the sequence from its row. Stagecue plays those ranges in order and stops after the last segment. The sequence belongs to the selected flow. Clip cues apply during ordinary clip playback.
+
+To try this, import [the Northstar demo](examples/stagecue-flow-demo.stagecue.json). Stagecue connects the bundled [main walkthrough](examples/stagecue-sample.mp4) and [alternate recording](examples/stagecue-alternate.mp4) automatically. Select **Executive** or **Engineering** and play its sequence. Both use the same two videos with different ranges.
+
 ## Keyboard shortcuts
 
 | Key | Action |

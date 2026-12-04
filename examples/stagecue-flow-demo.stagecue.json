@@ -1,0 +1,154 @@
+{
+  "version": 3,
+  "demoName": "Northstar — Demo flows",
+  "assets": [
+    {
+      "id": "walkthrough",
+      "source": {
+        "name": "stagecue-sample.mp4",
+        "size": 1509640,
+        "duration": 40
+      }
+    },
+    {
+      "id": "alternate",
+      "source": {
+        "name": "stagecue-alternate.mp4",
+        "size": 1557164,
+        "duration": 40
+      }
+    }
+  ],
+  "activeFlowId": "executive",
+  "flows": [
+    {
+      "id": "executive",
+      "name": "Executive",
+      "activeId": "walkthrough",
+      "clips": [
+        {
+          "id": "walkthrough",
+          "cues": [
+            {
+              "id": "overview",
+              "type": "jump",
+              "label": "Overview",
+              "start": 0
+            },
+            {
+              "id": "feature-3",
+              "type": "replace",
+              "label": "Feature 3 alternate",
+              "start": 12,
+              "end": 20,
+              "targetId": "alternate",
+              "targetIn": 8,
+              "targetOut": 12
+            },
+            {
+              "id": "skip-wait",
+              "type": "skip",
+              "label": "Skip the wait",
+              "start": 22,
+              "end": 26
+            },
+            {
+              "id": "wrap",
+              "type": "jump",
+              "label": "Wrap-up",
+              "start": 34
+            }
+          ]
+        },
+        {
+          "id": "alternate",
+          "cues": []
+        }
+      ],
+      "sequences": [
+        {
+          "id": "sample-sequence",
+          "label": "Executive walkthrough",
+          "segments": [
+            {
+              "clipId": "walkthrough",
+              "start": 0,
+              "end": 4
+            },
+            {
+              "clipId": "alternate",
+              "start": 8,
+              "end": 12
+            },
+            {
+              "clipId": "walkthrough",
+              "start": 26,
+              "end": 32
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "engineering",
+      "name": "Engineering",
+      "activeId": "walkthrough",
+      "clips": [
+        {
+          "id": "walkthrough",
+          "cues": [
+            {
+              "id": "filters",
+              "type": "pause",
+              "label": "Discuss the filters",
+              "start": 8
+            },
+            {
+              "id": "feature-3",
+              "type": "replace",
+              "label": "Feature 3 alternate",
+              "start": 12,
+              "end": 20,
+              "targetId": "alternate",
+              "targetIn": 8,
+              "targetOut": 20
+            },
+            {
+              "id": "results",
+              "type": "pause",
+              "label": "Discuss the results",
+              "start": 26
+            }
+          ]
+        },
+        {
+          "id": "alternate",
+          "cues": []
+        }
+      ],
+      "sequences": [
+        {
+          "id": "sample-sequence",
+          "label": "Engineering walkthrough",
+          "segments": [
+            {
+              "clipId": "walkthrough",
+              "start": 0,
+              "end": 8
+            },
+            {
+              "clipId": "alternate",
+              "start": 8,
+              "end": 20
+            },
+            {
+              "clipId": "walkthrough",
+              "start": 26,
+              "end": 37
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

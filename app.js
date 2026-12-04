@@ -1,4 +1,4 @@
-import { decodeDemo, decodeSheet, encodeDemo, isRange, maxPartName, navigationTargets, parseTime, rangeAt, rates, replacementError, sorted, timecode, types, validateCue } from './cues.js';
+import { cuesInRange, decodeDemo, decodeSheet, encodeDemo, encodeFlows, isRange, maxPartName, navigationTargets, parseTime, rangeAt, rates, replacementError, replacementRange, sorted, timecode, types, validateCue } from './cues.js';
 import { icon, mountIcons } from './icons.js';
 import { availableDemoName, decodeLibrary, hasDemoName, maxDemoName } from './library.js';
 import { Playback, loadVideo, releaseVideo } from './player.js';
@@ -25,19 +25,31 @@ const demoName = $('#demo-name');
 const nameError = $('#demo-name-error');
 const partDialog = $('#part-dialog');
 const partName = $('#part-name');
+const sequenceDialog = $('#sequence-dialog');
 const mediaByDemo = new Map();
+const bundledMedia = new Map();
+const bundledSizes = { 'stagecue-sample.mp4': 1509640, 'stagecue-alternate.mp4': 1557164 };
 let library;
 let storageReady = true;
 let renaming = false;
 let sheet = emptySheet();
 let clips = [];
 let activeId = null;
+let flows;
+let activeFlowId;
 let replacement;
+let sequenceRun;
+let editingSequence;
+let sequenceSegments = [];
 let reconnectId;
 const currentClip = () => clips.find(clip => clip.id === activeId);
+const currentFlow = () => flows?.find(flow => flow.id === activeFlowId);
+const currentSequences = () => currentFlow()?.sequences ?? [];
+const playbackRange = () => sequenceRun?.cue.segments[sequenceRun.index] ?? replacement?.range;
+const playbackCues = () => sequenceRun ? [] : sheet.cues;
 const usedAsReplacement = id => clips.some(clip => clip.sheet.cues.some(cue => cue.type === 'replace' && cue.targetId === id));
 const followingClip = () => activeId && !usedAsReplacement(activeId) ?
-  clips.slice(clips.findIndex(clip => clip.id === activeId) + 1).find(clip => !usedAsReplacement(clip.id)) : undefined;
+  clips.slice(clips.findIndex(clip => clip.id === activeId) + 1).find(clip => clip.included !== false && !usedAsReplacement(clip.id)) : undefined;
 const newId = () => crypto.randomUUID?.() || Math.random().toString(36).slice(2);
 let file;
 let url;
@@ -98,9 +110,17 @@ function loadLibrary() {
   }
 }
 
+function demoData() {
+  const selected = replacement?.sourceId ?? sequenceRun?.sourceId ?? activeId;
+  if (!flows) return encodeDemo(clips, selected, sheet);
+  const current = flows.find(flow => flow.id === activeFlowId);
+  Object.assign(current, { clips, activeId: selected });
+  return encodeFlows(flows, activeFlowId, clips);
+}
+
 function persist() {
   const demo = activeDemo();
-  demo.data = encodeDemo(clips, replacement?.sourceId ?? activeId, sheet);
+  demo.data = demoData();
   mediaByDemo.set(demo.id, clips.filter(clip => clip.file));
   if (!storageReady) return;
   try {
@@ -113,6 +133,8 @@ function persist() {
 }
 
 function setDemo(decoded) {
+  flows = decoded.flows;
+  activeFlowId = decoded.activeFlowId;
   clips = decoded.clips;
   activeId = decoded.activeId;
   if (decoded.legacy?.source) {
@@ -126,6 +148,58 @@ function setDemo(decoded) {
 function refreshDemoList() {
   demoList.replaceChildren(...library.demos.map(demo => new Option(demo.name, demo.id)));
   demoList.value = library.activeDemoId;
+}
+
+function renderFlowPicker() {
+  const list = $('#flow-list');
+  list.replaceChildren(...(flows ?? [{ id: '', name: 'Default' }]).map(flow => new Option(flow.name, flow.id)));
+  list.value = activeFlowId ?? '';
+  for (const control of [list, $('#rename-flow'), $('#duplicate-flow')]) control.disabled = busy || !!audience;
+}
+
+function ensureFlows() {
+  if (!flows) {
+    activeFlowId = newId();
+    flows = [{ id: activeFlowId, name: 'Default', clips, activeId }];
+  }
+  return flows.find(flow => flow.id === activeFlowId);
+}
+
+function chooseFlow(id) {
+  if (!flows || !flows.some(flow => flow.id === id) || busy || audience || id === activeFlowId) return;
+  persist();
+  activeDemo().data = { ...activeDemo().data, activeFlowId: id };
+  switchDemo(activeDemo());
+}
+
+function nameFlow(duplicate) {
+  if (busy || audience) return;
+  const currentName = flows?.find(flow => flow.id === activeFlowId)?.name ?? 'Default';
+  const suggested = duplicate ? availableDemoName(flows ?? [{ name: 'Default' }], currentName) : currentName;
+  const reply = window.prompt(duplicate ? 'Name the new flow' : 'Rename this flow', suggested);
+  if (reply === null) return;
+  const name = reply.trim();
+  if (!name || name.length > maxDemoName || hasDemoName(flows ?? [], name, duplicate ? undefined : activeFlowId)) {
+    notice('Enter a unique flow name of 1 to 80 characters.');
+    return;
+  }
+  const current = ensureFlows();
+  if (!duplicate) {
+    current.name = name;
+    persist();
+    renderFlowPicker();
+    return;
+  }
+  if (hasDemoName(flows, name)) {
+    notice('A flow already uses that name.');
+    return;
+  }
+  const id = newId();
+  flows.push({
+    id, name, activeId, clips: clips.map(clip => ({ ...clip, sheet: structuredClone(clip.sheet) })),
+    sequences: structuredClone(current.sequences ?? [])
+  });
+  chooseFlow(id);
 }
 
 function renderStage() {
@@ -149,18 +223,21 @@ function renderStage() {
   $('#import').disabled = busy || remote;
   $('#export').disabled = !clips.length && !sheet.cues.length;
   demoList.disabled = busy || remote;
+  renderFlowPicker();
   for (const id of ['#new-demo', '#rename-demo', '#delete-demo']) $(id).disabled = busy || remote;
   $('#stage').classList.toggle('has-video', !!playback && !remote);
-  const canSeek = !busy && !!(playback || audience?.ready);
+  const canSeek = !busy && !sequenceRun && !!(playback || audience?.ready);
   document.querySelectorAll('.cue-seek, .timeline-marker, .capture').forEach(button => { button.disabled = !canSeek; });
   renderPlaylist();
+  renderSequences();
   renderPlayback();
 }
 
 function renderPlayback() {
   const ready = !busy && !!(playback || audience?.ready);
   controls.forEach(el => { el.disabled = !ready; });
-  navigation = navigationTargets(sheet.cues, sheet.parts ?? [], state.time, cueAnchorId);
+  $('#play').disabled ||= !!sequenceRun?.completed;
+  navigation = navigationTargets(cuesInRange(playbackCues(), playbackRange()), sheet.parts ?? [], state.time, cueAnchorId);
   for (const [key, button] of Object.entries(navigationButtons)) button.disabled = !ready || !navigation[key];
   const play = $('#play');
   play.setAttribute('aria-label', state.paused ? 'Play' : 'Pause');
@@ -169,9 +246,12 @@ function renderPlayback() {
     play.querySelector('span').innerHTML = icon(playIcon);
     play.dataset.state = playIcon;
   }
-  scrub.max = state.duration || 1;
+  const scrubStart = playbackRange()?.start ?? 0;
+  const scrubEnd = playbackRange()?.end ?? (state.duration || 1);
+  scrub.min = scrubStart;
+  scrub.max = scrubEnd;
   if (!scrubActive) scrub.value = state.time;
-  scrub.style.setProperty('--played', ((scrubActive ? Number(scrub.value) : state.time) / (state.duration || 1) * 100) + '%');
+  scrub.style.setProperty('--played', (((scrubActive ? Number(scrub.value) : state.time) - scrubStart) / Math.max(0.001, scrubEnd - scrubStart) * 100) + '%');
   scrub.setAttribute('aria-valuetext', timecode(Number(scrub.value)));
   $('#time').textContent = timecode(scrubActive ? Number(scrub.value) : state.time);
   $('#duration').textContent = timecode(state.duration);
@@ -187,7 +267,9 @@ function renderPlayback() {
   }
   const upcoming = state.next ? 'Next · ' + types[state.next.type] + ' at ' + timecode(state.next.start, true) + ' — ' + state.next.label : '';
   const next = followingClip();
-  const caption = state.action?.type === 'pause' ? 'Paused at ' + state.action.label :
+  const caption = sequenceRun ? (sequenceRun.stopped ? 'Sequence stopped · ' :
+    sequenceRun.completed ? 'Sequence complete · ' : 'Sequence · ') + sequenceRun.cue.label :
+    state.action?.type === 'pause' ? 'Paused at ' + state.action.label :
     state.action?.type === 'speed' ? state.rate + '× · ' + state.action.label :
     state.action?.type === 'skip' ? 'Skipped ' + state.action.label :
     state.action?.type === 'replace' ? 'Replace section · ' + state.action.label :
@@ -195,7 +277,8 @@ function renderPlayback() {
     upcoming || (ready ? (next ? 'Next clip · ' + next.sheet.source.name : 'No upcoming automatic cues') :
       sheet.source && !file ? 'Reconnect the video to use your cues' : 'Load a video to rehearse');
   $('#playback-caption').textContent = caption;
-  const secondary = replacement ? 'Returns at ' + timecode(replacement.end, true) : state.action && upcoming;
+  const secondary = sequenceRun ? 'Segment ' + (sequenceRun.index + 1) + ' of ' + sequenceRun.cue.segments.length :
+    replacement ? 'Returns at ' + timecode(replacement.end, true) : state.action && upcoming;
   $('#next-cue').hidden = !secondary;
   $('#next-cue').textContent = secondary || '';
   $('#state-dot').dataset.status = state.action?.type || (replacement ? 'replace' : ready ? 'ready' : '');
@@ -208,6 +291,7 @@ function acceptState(update) {
   } else if (lastError && !update.error) notice('');
   lastError = update.error;
   renderPlayback();
+  primeAudience();
 }
 
 function clearPreview() {
@@ -224,7 +308,8 @@ async function restorePreview(time, autoplay = false, returning = false) {
   try {
     url = await loadVideo(preview, file);
     const controller = new Playback(preview, acceptState, {
-      cues: sheet.cues, base: state.base, volume: state.volume,
+      cues: playbackCues(), base: state.base, volume: state.volume,
+      range: playbackRange(),
       onEnd: () => queueMicrotask(() => {
         if (playback === controller) advanceClip();
       }),
@@ -254,13 +339,14 @@ function sameSource(a, b) {
   return !!a && !!b && a.name === b.name && a.size === b.size && Math.abs(a.duration - b.duration) < 0.05;
 }
 
-function selectClip(clip, { autoplay = false, time = 0, returning = false, inserting = false } = {}) {
+function selectClip(clip, { autoplay = false, time = 0, returning = false, inserting = false, sequencing = false } = {}) {
   if (audience && !clip?.file) {
     notice('Close the audience window to reconnect missing clips.');
     return;
   }
 
   if (!inserting) replacement = undefined;
+  if (!sequencing) sequenceRun = undefined;
   clearPreview();
   if (partDialog.open) partDialog.close();
   closeEditor(false);
@@ -286,6 +372,8 @@ function selectClip(clip, { autoplay = false, time = 0, returning = false, inser
 
 function switchDemo(demo) {
   replacement = undefined;
+  sequenceRun = undefined;
+  if (sequenceDialog.open) sequenceDialog.close();
   if (partDialog.open) partDialog.close();
   clearPreview();
   library.activeDemoId = demo.id;
@@ -298,6 +386,7 @@ function switchDemo(demo) {
   const active = currentClip();
   if (active) {
     selectClip(active);
+    void attachBundledMedia();
     return;
   }
   closeEditor(false);
@@ -360,6 +449,16 @@ function deleteDemo() {
 
 function advanceClip() {
   if (busy || (audience && !audience.ready)) return false;
+  if (sequenceRun) {
+    if (sequenceRun.completed || sequenceRun.index + 1 >= sequenceRun.cue.segments.length) {
+      sequenceRun.completed = true;
+      renderStage();
+    } else {
+      sequenceRun.index++;
+      playSequenceSegment();
+    }
+    return true;
+  }
   if (replacement) {
     const source = clips.find(clip => clip.id === replacement.sourceId);
     selectClip(source, { time: replacement.end, returning: true });
@@ -383,8 +482,53 @@ function playReplacement(cue) {
     notice('Reconnect ' + (target?.sheet.source.name ?? 'the replacement clip') + ' to play this section.');
     return;
   }
-  replacement = { sourceId: activeId, label: cue.label, end: cue.end };
-  selectClip(target, { autoplay: true, inserting: true });
+  const bounds = replacementRange(cue, target.sheet.source.duration);
+  const range = cue.targetIn !== undefined || cue.targetOut !== undefined ? bounds : undefined;
+  replacement = { sourceId: activeId, label: cue.label, end: cue.end, range };
+  selectClip(target, { autoplay: true, time: bounds.start, returning: !!range, inserting: true });
+}
+
+async function attachBundledMedia() {
+  const demoId = activeDemo().id;
+  const missing = clips.filter(clip => {
+    const source = clip.sheet.source;
+    return !clip.file && source.duration === 40 && Object.hasOwn(bundledSizes, source.name) && bundledSizes[source.name] === source.size;
+  });
+  if (!missing.length) return;
+  const blocksControls = !busy && !audience;
+  if (blocksControls) { busy = true; renderStage(); }
+  const resolved = await Promise.all(missing.map(async clip => {
+    const { name, size } = clip.sheet.source;
+    if (!bundledMedia.has(name)) {
+      const task = fetch(new URL('./examples/' + name, import.meta.url))
+        .then(response => {
+          if (!response.ok) throw Error('Sample video is unavailable.');
+          return response.blob();
+        })
+        .then(blob => {
+          if (blob.size !== size) throw Error('The sample video does not match the cue sheet.');
+          return new File([blob], name, { type: 'video/mp4' });
+        });
+      bundledMedia.set(name, task);
+      task.catch(() => bundledMedia.delete(name));
+    }
+    try { return [clip, await bundledMedia.get(name)]; }
+    catch { return null; }
+  }));
+  if (activeDemo().id !== demoId) return;
+  for (const item of resolved.filter(Boolean)) {
+    const [original, connected] = item;
+    const clip = clips.find(candidate => sameSource(candidate.sheet.source, original.sheet.source));
+    if (clip && !clip.file) clip.file = connected;
+  }
+  if (blocksControls) busy = false;
+  const active = currentClip();
+  if (!file && active?.file && !busy) selectClip(active);
+  else {
+    persist();
+    renderStage();
+    primeAudience();
+  }
 }
 
 async function openVideos(selected, targetId) {
@@ -403,16 +547,28 @@ async function openVideos(selected, targetId) {
         const probeUrl = await loadVideo(probe, candidate);
         const source = { name: candidate.name, size: candidate.size, duration: probe.duration };
         releaseVideo(probe, probeUrl);
-        const existing = wanted || clips.find(clip => sameSource(clip.sheet.source, source) && !clip.file);
-        if (wanted && !sameSource(wanted.sheet.source, source))
+        const matchMedia = expected => expected.size === source.size && Math.abs(expected.duration - source.duration) < 0.05;
+        const unnumbered = name => name.replace(/ \(\d+\)(?=\.[^.]+$)/, '');
+        const candidates = clips.filter(clip => matchMedia(clip.sheet.source) &&
+          unnumbered(clip.sheet.source.name) === unnumbered(source.name));
+        const existing = wanted || candidates.find(clip => sameSource(clip.sheet.source, source)) ||
+          (candidates.length === 1 ? candidates[0] : undefined);
+        if (wanted && !matchMedia(wanted.sheet.source))
           throw Error('Choose the original file, ' + wanted.sheet.source.name + '.');
         if (existing) {
-          existing.file = candidate;
+          existing.file ??= candidate;
         } else if (!clips.some(clip => sameSource(clip.sheet.source, source))) {
           const newSheet = decodeSheet({
             ...emptySheet(), source, cues: clips.length ? [] : sheet.cues, parts: clips.length ? undefined : sheet.parts
           });
-          clips.push({ id: newId(), sheet: newSheet, file: candidate });
+          const id = newId();
+          clips.push({ id, sheet: newSheet, file: candidate });
+          for (const flow of flows ?? []) {
+            if (flow.id !== activeFlowId) {
+              flow.clips.push({ id, sheet: { ...emptySheet(), source }, included: false });
+              flow.activeId ??= id;
+            }
+          }
         }
       } catch (error) {
         errors.push(candidate.name + ': ' + error.message);
@@ -481,8 +637,9 @@ window.addEventListener('message', event => {
     if (data.type === 'ready') {
       active.ready = true;
       clearTimeout(active.timeout);
-      send('cues', sheet.cues);
+      send('cues', playbackCues());
       renderStage();
+      primeAudience();
     } else if (data.type === 'state') acceptState(data.value);
     else if (data.type === 'ended') advanceClip();
     else if (data.type === 'replacement') playReplacement(data.value);
@@ -496,18 +653,185 @@ window.addEventListener('message', event => {
 
 function loadAudienceClip(active, time, autoplay, returning = false) {
   active.ready = false;
+  active.preparation = undefined;
   const loadId = ++active.loadId;
   clearTimeout(active.timeout);
   active.timeout = setTimeout(() => closeAudience('The audience window could not load the clip. Rehearsal is paused.'), 20000);
   active.port.postMessage({
-    type: 'load', loadId, value: { file, cues: sheet.cues, base: state.base, volume: state.volume, time, autoplay, returning }
+    type: 'load', loadId,
+    value: { file, clipId: activeId, cues: playbackCues(), base: state.base, volume: state.volume, time, autoplay, returning, range: playbackRange() }
   });
+}
+
+function primeAudience() {
+  if (!audience?.ready) return;
+  const segment = sequenceRun?.cue.segments[sequenceRun.index + 1];
+  const cue = replacement ? undefined : sheet.cues.find(item => item.type === 'replace' && item.start >= state.time);
+  const next = sequenceRun ? clips.find(clip => clip.id === segment?.clipId) :
+    replacement ? clips.find(clip => clip.id === replacement.sourceId) :
+    cue ? clips.find(clip => clip.id === cue.targetId) : followingClip();
+  if (!next?.file) return;
+  const time = segment?.start ?? replacement?.end ?? cue?.targetIn ?? 0;
+  const key = JSON.stringify([next.id, time]);
+  if (key === audience.preparation) return;
+  audience.preparation = key;
+  audience.port.postMessage({ type: 'prepare', loadId: audience.loadId, value: { file: next.file, clipId: next.id, time } });
 }
 
 function chooseFiles(clip) {
   reconnectId = clip?.id;
   videoInput.multiple = !clip;
   videoInput.click();
+}
+
+function renderSequences() {
+  const list = $('#sequence-list');
+  list.replaceChildren();
+  const sequences = currentSequences();
+  $('#sequence-empty').hidden = sequences.length > 0;
+  $('#add-sequence').disabled = !clips.length || busy || !!audience;
+  for (const cue of sequences) {
+    const row = document.createElement('li');
+    row.className = 'clip-row sequence-row';
+    row.dataset.active = sequenceRun?.cue.id === cue.id;
+    const label = document.createElement('div');
+    label.className = 'clip-name';
+    const name = document.createElement('strong');
+    name.textContent = cue.label;
+    const summary = document.createElement('span');
+    summary.textContent = cue.segments.length + (cue.segments.length === 1 ? ' segment' : ' segments');
+    label.append(name, summary);
+    const play = createControl('play', 'Play sequence ' + cue.label, () => startSequence(cue));
+    play.disabled = busy || !!(audience && !audience.ready);
+    const edit = createControl('edit', 'Edit sequence ' + cue.label, () => openSequenceEditor(cue));
+    const remove = createControl('trash', 'Delete sequence ' + cue.label, () => {
+      if (!window.confirm('Delete the sequence “' + cue.label + '”?')) return;
+      currentFlow().sequences = sequences.filter(item => item.id !== cue.id);
+      persist();
+      renderSequences();
+    });
+    edit.disabled = remove.disabled = busy || !!audience || !!(sequenceRun?.cue.id === cue.id && !sequenceRun.completed);
+    row.append(label, play);
+    if (sequenceRun?.cue.id === cue.id && !sequenceRun.completed) {
+      const stop = createControl('pause', 'Stop sequence ' + cue.label, () => {
+        sequenceRun.stopped = true;
+        sequenceRun.completed = true;
+        send('pause');
+        renderStage();
+      });
+      stop.disabled = busy || !!(audience && !audience.ready);
+      row.append(stop);
+    }
+    row.append(edit, remove);
+    list.append(row);
+  }
+}
+
+function startSequence(cue) {
+  if (busy || (audience && !audience.ready)) return;
+  const missing = cue.segments.map(segment => clips.find(clip => clip.id === segment.clipId))
+    .find(clip => clip && !clip.file);
+  if (missing) {
+    notice('Reconnect ' + missing.sheet.source.name + ' before starting this sequence.');
+    return;
+  }
+  sequenceRun = { cue, index: 0, sourceId: sequenceRun?.sourceId ?? replacement?.sourceId ?? activeId };
+  playSequenceSegment();
+}
+
+function playSequenceSegment() {
+  const segment = playbackRange();
+  const clip = clips.find(item => item.id === segment.clipId);
+  selectClip(clip, { time: segment.start, returning: true, sequencing: true });
+}
+
+function addSequenceSegment() {
+  const clip = currentClip() ?? clips[0];
+  if (!clip) return;
+  sequenceSegments.push({ clipId: clip.id, start: '00:00', end: timecode(clip.sheet.source.duration, true) });
+  renderSequenceSegments();
+}
+
+function openSequenceEditor(cue) {
+  editingSequence = cue;
+  sequenceSegments = cue ? cue.segments.map(({ clipId, start, end }) =>
+    ({ clipId, start: timecode(start, true), end: timecode(end, true) })) : [];
+  $('#sequence-title').textContent = cue ? 'Edit sequence' : 'Add sequence';
+  $('#sequence-name').value = cue?.label ?? '';
+  $('#sequence-error').textContent = '';
+  if (cue) renderSequenceSegments();
+  else addSequenceSegment();
+  sequenceDialog.showModal();
+  $('#sequence-name').focus();
+}
+
+function renderSequenceSegments() {
+  const list = $('#sequence-segments');
+  list.replaceChildren();
+  sequenceSegments.forEach((segment, index) => {
+    const row = document.createElement('li');
+    row.className = 'sequence-segment';
+    row.innerHTML = '<label>Segment <span></span><select></select></label>' +
+      '<div class="cue-fields"><div><label>In<input required></label></div><div><label>Out<input required></label></div></div>';
+    row.querySelector('span').textContent = index + 1;
+    const select = row.querySelector('select');
+    for (const clip of clips) select.add(new Option(clip.sheet.source.name, clip.id));
+    select.value = segment.clipId;
+    select.addEventListener('change', () => {
+      const clip = clips.find(item => item.id === select.value);
+      Object.assign(segment, { clipId: clip.id, start: '00:00', end: timecode(clip.sheet.source.duration, true) });
+      renderSequenceSegments();
+      list.children[index]?.querySelector('select').focus();
+    });
+    const inputs = [...row.querySelectorAll('input')];
+    for (const [i, key] of ['start', 'end'].entries()) {
+      inputs[i].value = segment[key];
+      inputs[i].addEventListener('input', event => { segment[key] = event.target.value; });
+    }
+    const move = offset => {
+      sequenceSegments.splice(index, 1);
+      sequenceSegments.splice(index + offset, 0, segment);
+      renderSequenceSegments();
+      list.children[index + offset]?.querySelector('select').focus();
+    };
+    const up = createControl('up', 'Move segment ' + (index + 1) + ' earlier', () => move(-1));
+    const down = createControl('down', 'Move segment ' + (index + 1) + ' later', () => move(1));
+    up.disabled = index === 0;
+    down.disabled = index === sequenceSegments.length - 1;
+    row.querySelector('.cue-fields').append(up, down, createControl('trash', 'Remove segment ' + (index + 1), () => {
+      sequenceSegments.splice(index, 1);
+      renderSequenceSegments();
+      $('#add-segment').focus();
+    }));
+    list.append(row);
+  });
+}
+
+function saveSequence(event) {
+  event.preventDefault();
+  const label = $('#sequence-name').value.trim();
+  const fail = message => { $('#sequence-error').textContent = message; };
+  if (!label || !sequenceSegments.length) { fail('Enter a cue label and add at least one segment.'); return; }
+  const segments = [];
+  for (const [index, segment] of sequenceSegments.entries()) {
+    const clip = clips.find(item => item.id === segment.clipId);
+    const duration = clip.sheet.source.duration;
+    const start = parseTime(segment.start);
+    const end = segment.end.trim() === timecode(duration, true) ? duration : parseTime(segment.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > duration || start >= end) {
+      fail('Segment ' + (index + 1) + ' needs an in point before its out point, both within the clip.');
+      return;
+    }
+    segments.push({ clipId: clip.id, start, end });
+  }
+  const flow = ensureFlows();
+  const cue = { id: editingSequence?.id ?? newId(), label, segments };
+  if (!editingSequence) (flow.sequences ??= []).push(cue);
+  else flow.sequences[flow.sequences.findIndex(item => item.id === cue.id)] = cue;
+  sequenceDialog.close();
+  persist();
+  renderSequences();
+  renderFlowPicker();
 }
 
 function renderPlaylist() {
@@ -534,10 +858,11 @@ function renderPlaylist() {
     select.querySelector('strong').textContent = name;
     select.querySelector('.clip-name > span').textContent =
       timecode(duration) + (usedAsReplacement(clip.id) ? ' · Replacement clip' : '') +
+      (clip.included === false ? ' · Omitted in this flow' : '') +
       (clip.file ? '' : ' · Reconnect file');
     select.addEventListener('click', () => {
       if (!clip.file) chooseFiles(clip);
-      else if (!active) selectClip(clip, { autoplay: !state.paused });
+      else if (!active || sequenceRun) selectClip(clip, { autoplay: !state.paused });
     });
     row.append(select);
 
@@ -549,13 +874,30 @@ function renderPlaylist() {
     };
     const up = createControl('up', 'Move ' + name + ' earlier', () => move(-1));
     const down = createControl('down', 'Move ' + name + ' later', () => move(1));
+    const include = createControl(clip.included === false ? 'exclude' : 'include',
+      (clip.included === false ? 'Include ' : 'Omit ') + name + ' in this flow', () => {
+        ensureFlows();
+        clip.included = clip.included === false;
+        persist();
+        renderStage();
+      });
     const remove = createControl('trash', 'Remove ' + name, () => {
-      if (usedAsReplacement(clip.id)) {
-        notice('Remove the cues that use ' + name + ' as a replacement before removing this clip.');
+      const references = (flows ?? [{ name: 'Default', clips }]).filter(flow =>
+        flow.sequences?.some(cue => cue.segments.some(segment => segment.clipId === clip.id)) ||
+        flow.clips.some(item => item.sheet.cues.some(cue => cue.type === 'replace' && cue.targetId === clip.id)));
+      if (references.length) {
+        notice('This clip is used by a sequence or replacement in ' + references.map(flow => flow.name).join(', ') + '.');
         return;
       }
-      if (clip.sheet.cues.length && !window.confirm('Remove ' + name + ' and its cues from this demo?')) return;
+      const affected = (flows ?? [{ name: 'Default', clips }]).filter(flow =>
+        flow.clips.find(item => item.id === clip.id)?.sheet.cues.length);
+      if (affected.length && !window.confirm('Remove ' + name + ' and its cues from ' + affected.map(flow => flow.name).join(', ') + '?')) return;
       clips.splice(index, 1);
+      for (const flow of flows ?? []) {
+        if (flow.id === activeFlowId) continue;
+        flow.clips = flow.clips.filter(item => item.id !== clip.id);
+        if (flow.activeId === clip.id) flow.activeId = flow.clips[0]?.id ?? null;
+      }
       if (active) selectClip(clips[index] ?? clips[index - 1]);
       else {
         persist();
@@ -565,7 +907,8 @@ function renderPlaylist() {
     up.disabled = busy || !!audience || index === 0;
     down.disabled = busy || !!audience || index === clips.length - 1;
     remove.disabled = busy || !!audience || !!replacement;
-    for (const [button, action] of [[up, 'up'], [down, 'down'], [remove, 'remove']]) {
+    include.disabled = busy || !!audience || !!replacement || usedAsReplacement(clip.id);
+    for (const [button, action] of [[up, 'up'], [down, 'down'], [include, 'include'], [remove, 'remove']]) {
       button.dataset.clip = clip.id;
       button.dataset.action = action;
       row.append(button);
@@ -591,7 +934,8 @@ function seekTimeline(time) {
 }
 
 function goToCue(cue, start = false) {
-  if (!cue) return;
+  if (!cue || sequenceRun) return;
+  if (replacement?.range && !cuesInRange([cue], replacement.range).length) return;
   if (busy || !(playback || audience?.ready)) return;
   cueAnchorId = cue.id;
   const replacementCue = rangeAt(sheet.cues, 'replace', cue.start);
@@ -605,7 +949,7 @@ function syncCueControls() {
   $('#add-part').disabled = !sheet.source || blocked;
   cueList.querySelectorAll('.part-add-cue').forEach(button => { button.disabled = $('#add').disabled; });
   cueList.querySelectorAll('.part-play-cue').forEach(button => {
-    button.disabled = !file || blocked || button.dataset.hasCue === 'false';
+    button.disabled = !file || blocked || !!sequenceRun || button.dataset.hasCue === 'false';
   });
 }
 
@@ -672,7 +1016,7 @@ function renderCues() {
   const parts = sheet.parts ?? [];
   $('#cue-empty').hidden = !!sheet.cues.length || !!parts.length || !!editorId;
   $('#cue-count').textContent = sheet.cues.length;
-  const canSeek = !busy && !!(playback || audience?.ready);
+  const canSeek = !busy && !sequenceRun && !!(playback || audience?.ready);
   const partLists = new Map(parts.map((part, index) => [part.id, renderPart(part, index)]));
   if (parts.length && sheet.cues.some(cue => !cue.partId)) {
     const divider = document.createElement('li');
@@ -691,9 +1035,11 @@ function renderCues() {
     seek.innerHTML = '<span class="cue-picto">' + icon(({ jump: 'flag', pause: 'pause', speed: 'speed', skip: 'skip', replace: 'replace' })[cue.type]) + '</span><span><strong></strong><span class="cue-detail"></span></span>';
     seek.querySelector('strong').textContent = cue.label;
     const target = cue.type === 'replace' && clips.find(clip => clip.id === cue.targetId);
+    const trim = target && (cue.targetIn !== undefined || cue.targetOut !== undefined) ?
+      ' ' + timecode(cue.targetIn ?? 0, true) + '–' + timecode(cue.targetOut ?? target.sheet.source.duration, true) : '';
     seek.querySelector('.cue-detail').textContent = types[cue.type] + ' · ' + timecode(cue.start, true) +
       (isRange(cue.type) ? '–' + timecode(cue.end, true) : '') +
-      (cue.rate ? ' · ' + cue.rate + '×' : '') + (target ? ' · ' + target.sheet.source.name : '');
+      (cue.rate ? ' · ' + cue.rate + '×' : '') + (target ? ' · ' + target.sheet.source.name + trim : '');
     seek.title = 'Go to ' + cue.label + ' at ' + timecode(cue.start, true);
     seek.addEventListener('click', () => goToCue(cue));
     const edit = createControl('edit', 'Edit ' + cue.label, () => openEditor(cue));
@@ -734,10 +1080,11 @@ function createControl(symbol, label, click) {
 
 function updateCues(cues) {
   sheet.cues = sorted(cues);
-  send('cues', sheet.cues);
+  send('cues', playbackCues());
   persist();
   renderCues();
   renderPlaylist();
+  primeAudience();
 }
 
 function closeEditor(focus = true) {
@@ -830,6 +1177,10 @@ function openEditor(cue, partId = cue?.partId) {
         <select id="cue-target" aria-describedby="target-hint error-target"><option value="">Choose a clip</option></select>
         <p class="field-hint" id="target-hint"></p>
         <small class="field-error" id="error-target"></small>
+        <div class="cue-fields">
+          <div><label for="cue-target-in">Replacement in</label><input id="cue-target-in" placeholder="00:00" aria-describedby="error-target-in"><small id="error-target-in" class="field-error"></small></div>
+          <div><label for="cue-target-out">Replacement out</label><input id="cue-target-out" placeholder="End of clip" aria-describedby="error-target-out"><small id="error-target-out" class="field-error"></small></div>
+        </div>
       </div>
       <div class="editor-actions"><button type="button" class="button subtle cancel">Cancel</button><button class="button primary" type="submit">Save cue</button></div>
     </form>`;
@@ -840,12 +1191,16 @@ function openEditor(cue, partId = cue?.partId) {
   const end = $('#cue-end');
   const rate = $('#cue-rate');
   const target = $('#cue-target');
+  const targetIn = $('#cue-target-in');
+  const targetOut = $('#cue-target-out');
   const part = $('#cue-part');
   const otherClips = clips.filter(clip => clip.id !== activeId);
   for (const clip of otherClips) target.add(new Option(clip.sheet.source.name, clip.id));
   target.value = cue?.targetId ?? '';
+  targetIn.value = cue?.targetIn === undefined ? '' : timecode(cue.targetIn, true);
+  targetOut.value = cue?.targetOut === undefined ? '' : timecode(cue.targetOut, true);
   $('#target-hint').textContent = otherClips.length ?
-    'Play the selected clip, then resume this one at End.' : 'Add another clip to this demo to use as a replacement.';
+    'Leave the in and out points blank to play the full replacement clip.' : 'Add another clip to this demo to use as a replacement.';
   label.value = cue?.label ?? '';
   fillPartOptions(partId);
   type.value = cue?.type ?? 'jump';
@@ -878,13 +1233,22 @@ function openEditor(cue, partId = cue?.partId) {
     };
     if (isRange(item.type)) item.end = readTime(end);
     if (item.type === 'speed') item.rate = Number(rate.value);
-    if (item.type === 'replace') item.targetId = target.value;
+    if (item.type === 'replace') {
+      item.targetId = target.value;
+      if (targetIn.value.trim()) item.targetIn = parseTime(targetIn.value);
+      const targetDuration = otherClips.find(clip => clip.id === item.targetId)?.sheet.source.duration;
+      if (targetOut.value.trim()) {
+        item.targetOut = targetDuration !== undefined && targetOut.value.trim() === timecode(targetDuration, true)
+          ? targetDuration : parseTime(targetOut.value);
+      }
+    }
     if (part.value) item.partId = part.value;
     const others = sheet.cues.filter(existing => existing.id !== item.id);
     let error = validateCue(item, others, sheet.source?.duration);
     if (!error && item.type === 'replace') {
       const conflict = replacementError(clips, activeId, item.targetId);
       if (conflict) error = ['target', conflict];
+      else error = replacementRange(item, otherClips.find(clip => clip.id === item.targetId).sheet.source.duration).error;
     }
     if (error) {
       const field = $('#cue-' + error[0]);
@@ -927,7 +1291,7 @@ async function importSheet(selected) {
 
 function exportSheet() {
   const name = activeDemo().name;
-  const demo = { ...encodeDemo(clips, replacement?.sourceId ?? activeId, sheet), demoName: name };
+  const demo = { ...demoData(), demoName: name };
   const download = URL.createObjectURL(new Blob([JSON.stringify(demo, null, 2) + '\n'], { type: 'application/json' }));
   const anchor = document.createElement('a');
   anchor.href = download;
@@ -940,6 +1304,9 @@ demoList.addEventListener('change', () => {
   const demo = library.demos.find(entry => entry.id === demoList.value);
   if (demo && !busy && !audience) switchDemo(demo);
 });
+$('#flow-list').addEventListener('change', event => chooseFlow(event.target.value));
+$('#rename-flow').addEventListener('click', () => nameFlow(false));
+$('#duplicate-flow').addEventListener('click', () => nameFlow(true));
 $('#new-demo').addEventListener('click', () => showDemoDialog(false));
 $('#rename-demo').addEventListener('click', () => showDemoDialog(true));
 $('#delete-demo').addEventListener('click', deleteDemo);
@@ -948,6 +1315,10 @@ demoDialog.querySelector('form').addEventListener('submit', saveDemoName);
 $('#add-part').addEventListener('click', () => showPartDialog());
 $('#cancel-part').addEventListener('click', () => partDialog.close());
 partDialog.querySelector('form').addEventListener('submit', savePart);
+$('#add-sequence').addEventListener('click', () => openSequenceEditor());
+$('#add-segment').addEventListener('click', addSequenceSegment);
+$('#cancel-sequence').addEventListener('click', () => sequenceDialog.close());
+sequenceDialog.querySelector('form').addEventListener('submit', saveSequence);
 $('#open-video').addEventListener('click', () => chooseFiles());
 $('#stage-open').addEventListener('click', () => audience ? audience.window.focus() : chooseFiles(currentClip()));
 videoInput.addEventListener('change', () => {
@@ -961,6 +1332,7 @@ $('#export').addEventListener('click', exportSheet);
 $('#dismiss').addEventListener('click', () => notice(''));
 $('#add').addEventListener('click', () => openEditor());
 function toggle() {
+  if (sequenceRun?.completed) return;
   if (state.paused && state.time >= state.duration && advanceClip()) return;
   send('toggle');
 }
@@ -987,7 +1359,7 @@ function finishScrub() {
 window.addEventListener('pointerup', finishScrub);
 window.addEventListener('pointercancel', finishScrub);
 document.addEventListener('keydown', event => {
-  if (demoDialog.open || partDialog.open) return;
+  if (demoDialog.open || partDialog.open || sequenceDialog.open) return;
   if (event.key === 'Escape' && editorId) { closeEditor(); return; }
   if (event.defaultPrevented || event.target.closest('input, select, textarea, [contenteditable]') ||
       event.ctrlKey || event.metaKey || event.altKey || $('#play').disabled) return;
@@ -1013,3 +1385,4 @@ loadLibrary();
 refreshDemoList();
 renderCues();
 renderStage();
+void attachBundledMedia();

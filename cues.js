@@ -71,6 +71,26 @@ export function replacementError(clips, sourceId, targetId) {
   return null;
 }
 
+export function replacementRange(cue, duration) {
+  const start = cue.targetIn ?? 0;
+  const end = cue.targetOut ?? duration;
+  if (!Number.isFinite(start) || start < 0 || start >= duration)
+    return { error: ['target-in', 'Enter an in point within the replacement clip.'] };
+  if (!Number.isFinite(end) || end > duration || end <= start)
+    return { error: ['target-out', 'Enter an out point after the in point and within the replacement clip.'] };
+  return { start, end };
+}
+
+export function cuesInRange(cues, range) {
+  if (!range) return cues;
+  return cues.flatMap(cue => {
+    if (!isRange(cue.type)) return cue.start >= range.start && cue.start < range.end ? [cue] : [];
+    const start = Math.max(cue.start, range.start);
+    const end = Math.min(cue.end, range.end);
+    return start < end ? [{ ...cue, start, end }] : [];
+  });
+}
+
 export function decodeSheet(value) {
   if (!value || value.version !== 1 || !Array.isArray(value.cues))
     throw Error('Choose a version 1 Stagecue cue sheet.');
@@ -96,11 +116,15 @@ export function decodeSheet(value) {
   const ids = new Set();
   for (const raw of value.cues) {
     if (!raw || typeof raw.id !== 'string' || !raw.id || ids.has(raw.id)) throw Error('Each cue must have a unique ID.');
-    const { id, label, type, start, end, rate, targetId, partId } = raw;
+    const { id, label, type, start, end, rate, targetId, targetIn, targetOut, partId } = raw;
     const cue = { id, label, type, start };
     if (isRange(type)) cue.end = end;
     if (type === 'speed') cue.rate = rate;
-    if (type === 'replace') cue.targetId = targetId;
+    if (type === 'replace') {
+      cue.targetId = targetId;
+      if (targetIn !== undefined) cue.targetIn = targetIn;
+      if (targetOut !== undefined) cue.targetOut = targetOut;
+    }
     if (partId !== undefined) {
       if (!partIds.has(partId)) throw Error((label || 'Cue') + ' refers to a missing part.');
       cue.partId = partId;
@@ -116,29 +140,105 @@ export function decodeSheet(value) {
 }
 
 export function decodeDemo(value) {
+  if (value?.version === 3) return decodeFlows(value);
   if (value?.version !== 2) {
     const legacy = decodeSheet(value);
     if (legacy.cues.some(cue => cue.type === 'replace')) throw Error('Replacement cues require a multi-clip demo.');
     return { clips: [], activeId: null, legacy };
   }
   if (!Array.isArray(value.clips) || value.clips.length < 2) throw Error('A multi-clip demo needs at least two clips.');
+  return decodeTracks(value.clips, value.activeId);
+}
+
+function decodeTracks(rawClips, activeId) {
   const ids = new Set();
-  const clips = value.clips.map(clip => {
+  const clips = rawClips.map(clip => {
     if (!clip || typeof clip.id !== 'string' || !clip.id || ids.has(clip.id))
       throw Error('Each demo clip must have a unique ID.');
     const sheet = decodeSheet({ version: 1, source: clip.source, cues: clip.cues, parts: clip.parts });
     if (!sheet.source) throw Error('Each demo clip needs video details.');
+    if (clip.included !== undefined && typeof clip.included !== 'boolean') throw Error('Invalid playlist setting.');
     ids.add(clip.id);
-    return { id: clip.id, sheet };
+    return { id: clip.id, sheet, included: clip.included !== false };
   });
-  if (!ids.has(value.activeId)) throw Error('The selected demo clip is missing.');
+  if (!(activeId === null && !clips.length) && !ids.has(activeId)) throw Error('The selected demo clip is missing.');
   for (const clip of clips) {
     for (const cue of clip.sheet.cues.filter(cue => cue.type === 'replace')) {
       const error = replacementError(clips, clip.id, cue.targetId);
       if (error) throw Error(cue.label + ' — ' + error);
+      const target = clips.find(item => item.id === cue.targetId);
+      const range = replacementRange(cue, target.sheet.source.duration);
+      if (range.error) throw Error(cue.label + ' — ' + range.error[1]);
     }
   }
-  return { clips, activeId: value.activeId };
+  return { clips, activeId };
+}
+
+function decodeFlows(value) {
+  if (!Array.isArray(value.assets) || !Array.isArray(value.flows) || !value.flows.length)
+    throw Error('Invalid demo flows.');
+  const assets = new Map();
+  for (const asset of value.assets) {
+    if (typeof asset?.id !== 'string' || !asset.id || assets.has(asset.id))
+      throw Error('Demo clips need unique IDs.');
+    const source = decodeSheet({ version: 1, source: asset.source, cues: [] }).source;
+    if (!source) throw Error('Each demo clip needs video details.');
+    assets.set(asset.id, source);
+  }
+  const ids = new Set();
+  const names = new Set();
+  const flows = value.flows.map(flow => {
+    const name = typeof flow?.name === 'string' ? flow.name.trim() : '';
+    if (typeof flow?.id !== 'string' || !flow.id || ids.has(flow.id) || !name ||
+        name.length > 80 || names.has(name.toLowerCase()) || !Array.isArray(flow.clips))
+      throw Error('Demo flows need unique IDs and names.');
+    ids.add(flow.id);
+    names.add(name.toLowerCase());
+    if (flow.clips.length !== assets.size) throw Error('A demo flow is missing clip settings.');
+    return {
+      id: flow.id, name,
+      ...decodeTracks(flow.clips.map(clip => ({ ...clip, source: assets.get(clip?.id) })), flow.activeId),
+      ...decodeSequences(flow.sequences, assets)
+    };
+  });
+  const active = flows.find(flow => flow.id === value.activeFlowId);
+  if (!active) throw Error('The selected demo flow is missing.');
+  return { clips: active.clips, activeId: active.activeId, flows, activeFlowId: active.id };
+}
+
+function decodeSequences(value, assets) {
+  if (value === undefined) return {};
+  if (!Array.isArray(value)) throw Error('Invalid sequence cues.');
+  const ids = new Set();
+  const sequences = value.map(cue => {
+    if (!cue || typeof cue.id !== 'string' || !cue.id || ids.has(cue.id) ||
+        typeof cue.label !== 'string' || !cue.label.trim() || cue.label.length > 100 ||
+        !Array.isArray(cue.segments) || !cue.segments.length) throw Error('Invalid sequence cue.');
+    ids.add(cue.id);
+    const segments = cue.segments.map((segment, index) => {
+      const source = assets.get(segment?.clipId);
+      if (!source || !Number.isFinite(segment.start) || !Number.isFinite(segment.end) ||
+          segment.start < 0 || segment.start >= segment.end || segment.end > source.duration)
+        throw Error(cue.label + ' — Invalid range or clip for segment ' + (index + 1) + '.');
+      return { clipId: segment.clipId, start: segment.start, end: segment.end };
+    });
+    return { id: cue.id, label: cue.label.trim(), segments };
+  });
+  return sequences.length ? { sequences } : {};
+}
+
+export function encodeFlows(flows, activeFlowId, clips) {
+  return {
+    version: 3, activeFlowId,
+    assets: clips.map(({ id, sheet: { source } }) => ({ id, source })),
+    flows: flows.map(({ id, name, activeId, clips, sequences }) => ({
+      id, name, activeId,
+      ...(sequences?.length && { sequences }),
+      clips: clips.map(({ id, sheet: { cues, parts }, included }) => ({
+        id, cues, ...(parts?.length && { parts }), ...(included === false && { included })
+      }))
+    }))
+  };
 }
 
 export function encodeDemo(clips, activeId, sheet) {

@@ -30,6 +30,8 @@ const shapes = {
   speed: '<path d="m3 5 9 7-9 7zm9 0 9 7-9 7"/>',
   skip: '<path d="m3 5 12 7-12 7zm16 0v14"/>',
   replace: '<path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/>',
+  include: '<path d="M4 5h16v14H4zM8 12l3 3 5-6"/>',
+  exclude: '<path d="M4 5h16v14H4zM8 12h8"/>',
   fullscreen: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>'
 };
 

@@ -37,6 +37,14 @@
       </div>
       <button class="button small outline" id="new-demo" type="button"><span data-icon="plus"></span>New demo</button>
     </section>
+    <div class="demo-bar flow-bar" aria-label="Demo flows">
+      <div class="demo-picker">
+        <label for="flow-list">Flow</label>
+        <select id="flow-list"></select>
+        <button class="icon-button" id="rename-flow" type="button" aria-label="Rename flow" title="Rename flow"><span data-icon="edit"></span></button>
+      </div>
+      <button class="button small outline" id="duplicate-flow" type="button">Duplicate flow</button>
+    </div>
     <div id="notice" class="notice" role="status" hidden><span id="notice-copy"></span><button type="button" class="icon-button" id="dismiss" aria-label="Dismiss message"><span data-icon="x"></span></button></div>
     <div class="workspace">
       <section class="player panel" aria-labelledby="player-heading">
@@ -87,9 +95,17 @@
         <p class="playlist-empty" id="playlist-empty">Add clips in the order you want them to play.</p>
         <ol class="clip-list" id="clip-list"></ol>
       </section>
+      <section class="playlist-panel panel" aria-labelledby="sequence-heading">
+        <header class="panel-head">
+          <div class="panel-title"><span data-icon="list"></span><h2 id="sequence-heading">Sequence cues</h2></div>
+          <button class="button small outline" id="add-sequence" type="button" disabled><span data-icon="plus"></span>Add sequence</button>
+        </header>
+        <p class="playlist-empty" id="sequence-empty">Build a run from ranges across your clips.</p>
+        <ul class="clip-list" id="sequence-list"></ul>
+      </section>
       <section class="cue-panel panel" aria-labelledby="cue-heading">
         <header class="panel-head">
-          <div class="panel-title"><span data-icon="list"></span><h2 id="cue-heading">Cue sheet</h2><span id="cue-count" class="count">0</span></div>
+          <div class="panel-title"><span data-icon="list"></span><h2 id="cue-heading">Clip cues</h2><span id="cue-count" class="count">0</span></div>
           <div class="cue-actions">
             <button class="button small outline" id="add-part" type="button" disabled>Add part</button>
             <button class="button small ink" id="add" type="button" disabled><span data-icon="plus"></span>Add cue</button>
@@ -114,6 +130,20 @@
     </footer>
     <input id="video-file" type="file" accept="video/*,.mp4,.webm,.mov,.m4v" multiple hidden>
     <input id="cue-file" type="file" accept="application/json,.json" hidden>
+    <dialog class="name-dialog sequence-dialog" id="sequence-dialog" aria-labelledby="sequence-title">
+      <form class="demo-form">
+        <h2 id="sequence-title">Add sequence</h2>
+        <label for="sequence-name">Cue label</label>
+        <input id="sequence-name" maxlength="100" placeholder="e.g. Executive walkthrough" required>
+        <ol id="sequence-segments" class="part-cues"></ol>
+        <button type="button" class="button small outline" id="add-segment">Add segment</button>
+        <p class="field-error" id="sequence-error" role="alert"></p>
+        <div class="editor-actions">
+          <button type="button" class="button subtle" id="cancel-sequence">Cancel</button>
+          <button type="submit" class="button primary">Save sequence</button>
+        </div>
+      </form>
+    </dialog>
     <dialog class="name-dialog" id="demo-dialog" aria-labelledby="demo-dialog-title">
       <form method="dialog" class="demo-form">
         <h2 id="demo-dialog-title">New demo</h2>
